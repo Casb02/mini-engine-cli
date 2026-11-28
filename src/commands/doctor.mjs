@@ -8,7 +8,7 @@ import { dataImageProblems } from '../dev/schema.mjs';
 import { packGame } from '../pack.mjs';
 import { skillStatus } from '../skills.mjs';
 import { PACKAGE } from '../vendor.mjs';
-import { olderThan } from './game.mjs';
+import { olderThan, usesGameRules } from './game.mjs';
 import { skillTarget } from './skill.mjs';
 
 const LATEST_URL = 'https://raw.githubusercontent.com/Casb02/mini-engine-cli/main/package.json';
@@ -81,6 +81,10 @@ async function gameChecks(ctx, dir, reach) {
       ? fail('game', `Het spel ${pack.id} ${pack.version} in ${shown} mist bestanden. ${problems[0].text}${problems.length > 1 ? ` (en nog ${problems.length - 1})` : ''}`, problems[0].fix)
       : pass('game', `Spel ${pack.id} ${pack.version} in ${shown}: ${pack.files.length} bestanden, ${formatBytes(pack.totalBytes)}, klaar om te uploaden`),
   ];
+  // Game pages load the server's SDK; runGame arrived with the SDK that Mini Engine 0.10 serves.
+  if (reach?.version && olderThan(reach.version, 0, 10) && usesGameRules(pack)) {
+    checks.push(fail('sdk', `Spel ${pack.id} gebruikt runGame uit SDK 0.8, maar ${reach.server} draait Mini Engine ${reach.version}; daar laden de pagina’s niet.`, 'Speel het met me dev, of upload naar een server met Mini Engine 0.10 of nieuwer.'));
+  }
   if (reach?.loggedIn) {
     try {
       const game = await ctx.dev(`/games/${enc(pack.id)}`);

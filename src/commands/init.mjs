@@ -92,7 +92,7 @@ export const initCommands = [
       yes: { type: 'boolean', short: 'y' },
     },
     optionHelp: [
-      ['--template NAAM', 'stemmen (standaard), quiz, buzzer, beurten of leeg'],
+      ['--template NAAM', 'stemmen (standaard), quiz, buzzer, beurten, leeg of quiz-regels'],
       ['--title TITEL', 'Naam van het spel'],
       ['--slug ID', 'Id op de server (standaard gemaakt van de titel)'],
       ['--players MIN-MAX', 'Aantal spelers, bijvoorbeeld 2-8 (standaard per sjabloon)'],

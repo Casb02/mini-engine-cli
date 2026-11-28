@@ -393,6 +393,26 @@ describe('game', () => {
     assert.equal((await authed(['game', 'upload', 'kwis'])).stderr, '');
   });
 
+  test('upload warns when a game with runGame goes to a server older than Mini Engine 0.10', async () => {
+    fake.state.version = '0.9.0';
+    const dir = await newGame();
+    const app = join(dir, 'assets', 'app.js');
+    const plain = await readFile(app, 'utf8');
+    assert.equal((await authed(['game', 'upload', 'kwis'])).stderr, '', 'an own host loop needs nothing new');
+    await writeFile(app, `import { runGame } from '/sdk/mini-engine.js';\n${plain}`);
+    await bump(dir, '0.2.0');
+    const old = await authed(['game', 'upload', 'kwis']);
+    assert.equal(old.code, 0, old.stderr);
+    assert.match(old.stderr, /^Let op: http:\/\/127\.0\.0\.1:\d+ draait Mini Engine 0\.9\.0\. Dit spel gebruikt runGame uit SDK 0\.8, die de server pas vanaf Mini Engine 0\.10 levert; op deze server laden de pagina’s van het spel niet\.\n$/);
+    const doctor = await authed(['doctor', 'kwis', '--json']);
+    const sdk = doctor.json().checks.find(check => check.id === 'sdk');
+    assert.deepEqual([sdk.ok, sdk.fix], [false, 'Speel het met me dev, of upload naar een server met Mini Engine 0.10 of nieuwer.']);
+    fake.state.version = '0.10.0';
+    await bump(dir, '0.3.0');
+    assert.equal((await authed(['game', 'upload', 'kwis'])).stderr, '');
+    assert.equal((await authed(['doctor', 'kwis', '--json'])).json().checks.some(check => check.id === 'sdk'), false);
+  });
+
   test('upload refuses malformed achievements and set kinds before contacting the server', async () => {
     const dir = await newGame();
     const many = count => Array.from({ length: count }, (_, i) => ({ ...SET_KINDS[0], id: `soort-${i}` }));

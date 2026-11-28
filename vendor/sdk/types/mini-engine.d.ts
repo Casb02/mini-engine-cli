@@ -676,5 +676,201 @@ export declare function saveSession(session: RoomCredentials, storage?: SessionS
 export declare function loadSession(code: string, role: Role, storage?: SessionStorage): RoomCredentials | null;
 export declare function removeSession(code: string, role: Role, storage?: SessionStorage): void;
 
+// ---- src/game.ts ----
+/** Action data as a rule receives it: always an object. Anything else a player sent arrives as `{}`. */
+export type GameActionData = {
+    readonly [key: string]: Json | undefined;
+};
+/** A timer that is due: the id and data given to `ctx.timer`. */
+export interface GameTimer {
+    id: string;
+    data: Json;
+}
+/** What a view may read. Nothing in it changes during one step. */
+export interface GameViewContext<Settings = Record<string, Json>, Data = null> {
+    /** The seated players now, the host's own seat included when it plays along. */
+    readonly players: readonly Player[];
+    /** The creator's seat when they play along (`playing`), otherwise `null`. */
+    readonly hostPlayerId: string | null;
+    readonly settings: Readonly<Settings>;
+    /** What `gameData` made of data.json or the room's own set; `null` without `gameData`. */
+    readonly gameData: Data;
+    /** The set the room plays with, or `null`. */
+    readonly set: RoomSet | null;
+    /**
+     * The time of this step in ms since the epoch. Rules use this, never `Date.now()`. With `runGame` it is the host's
+     * clock when the step runs (a timer can be late); with `testGame` a timer step runs at the timer's own due time.
+     */
+    readonly now: number;
+}
+/** What a rule may read and do. Everything it does takes effect only when the step is published. */
+export interface GameContext<Settings = Record<string, Json>, Data = null> extends GameViewContext<Settings, Data> {
+    /** The seat that made this move; `null` in `setup`, timers, settings and commands of a host without a seat. */
+    readonly actor: string | null;
+    /** A number in [0, 1) from the room's seeded generator, stored with the state, so a reloaded host draws the same. */
+    random(): number;
+    /** A shuffled copy, drawn with `random()`. */
+    shuffle<T>(items: readonly T[]): T[];
+    /** Refuse the move: throws, nothing of this step is kept, and the seat that sent it hears `reason`. Do not catch it in the rule. */
+    reject(reason: string, details?: Json): never;
+    /** Start (or restart) timer `id`: `on.timer` gets it after `ms`. Returns the due time, for a deadline in the state. */
+    timer(id: string, ms: number, data?: Json): number;
+    clearTimer(id: string): void;
+    /** Grant a declared achievement once this step is published. Guests are skipped. */
+    award(playerId: string, achievementId: string): void;
+    /** End the game (`lifecycle('finished')`) once this step is published. */
+    finish(): void;
+}
+/** The context of a seat's move, a join or a leave: `actor` is that seat. */
+export interface GameSeatContext<Settings = Record<string, Json>, Data = null> extends GameContext<Settings, Data> {
+    readonly actor: string;
+}
+/** Change the draft and return nothing, or return a new state. */
+export type GameResult<State> = State | void;
+/** How the state is split over the room. Views get a frozen copy and must not change it. */
+export interface GameView<State, Settings = Record<string, Json>, Data = null> {
+    /** `public_state`: everyone sees it. Required, so nothing is public by accident; `public: state => state` makes all of it public. */
+    public(state: State, ctx: GameViewContext<Settings, Data>): unknown;
+    /** `player_states[playerId]`: that seat (and the host) sees it. `undefined` gives the seat nothing. */
+    player?(state: State, playerId: string, ctx: GameViewContext<Settings, Data>): unknown;
+}
+export interface GameHooks<State, Settings = Record<string, Json>, Data = null> {
+    /** A player took a seat while the game runs (late join). */
+    join?(state: State, ctx: GameSeatContext<Settings, Data>): GameResult<State>;
+    /** A player left or was removed while the game runs; `ctx.players` no longer has them. */
+    leave?(state: State, ctx: GameSeatContext<Settings, Data>): GameResult<State>;
+    /** The host changed the settings while the game runs. */
+    settings?(state: State, ctx: GameContext<Settings, Data>): GameResult<State>;
+    /** A timer from `ctx.timer` is due. */
+    timer?(state: State, timer: GameTimer, ctx: GameContext<Settings, Data>): GameResult<State>;
+}
+/** A game as deterministic rules: the SDK runs the host loop around them (`runGame`), or a test does (`testGame`). */
+export interface GameDefinition<State = Json, Settings = Record<string, Json>, Data = null> {
+    /** Check data.json or the room's own set once; without it the SDK loads nothing and `ctx.gameData` is `null`. */
+    gameData?(raw: unknown, info: {
+        set: RoomSet | null;
+    }): Data;
+    /** The first state when the room starts. `ctx.reject` here ends the game. */
+    setup(ctx: GameContext<Settings, Data>): State;
+    /** Moves of seats, by action name: players' actions and the host's own moves (`game.act`). */
+    actions?: {
+        readonly [name: string]: (state: State, data: GameActionData, ctx: GameSeatContext<Settings, Data>) => GameResult<State>;
+    };
+    /** Buttons of the host page (`game.command`); players cannot send them. */
+    commands?: {
+        readonly [name: string]: (state: State, data: GameActionData, ctx: GameContext<Settings, Data>) => GameResult<State>;
+    };
+    view: GameView<State, Settings, Data>;
+    on?: GameHooks<State, Settings, Data>;
+}
+/** A refused move. `reason` is the code the rule gave, `action` the move it refused. */
+export declare class GameRejection extends Error {
+    readonly reason: string;
+    readonly action: string;
+    readonly details: Json;
+    constructor(reason: string, { action, details }?: {
+        action?: string;
+        details?: Json;
+    });
+}
+/** Check the shape of a game definition once and return it, typed. `runGame` and `testGame` call it themselves. */
+export declare function defineGame<State, Settings = Record<string, Json>, Data = null>(definition: GameDefinition<State, Settings, Data>): GameDefinition<State, Settings, Data>;
+export interface RunGameOptions {
+    /** Errors the game cannot show as a refusal: a bug in a rule or hook, a publish that keeps failing. Default `console.error`. */
+    onError?(error: Error): void;
+    /** How the host reads data.json or the room's set; default `new ApiClient().gameData(client.code, client.token)`. */
+    loadGameData?(): Promise<unknown>;
+    /** The clock for `ctx.now` and timers, in ms since the epoch. Default `Date.now`. */
+    now?(): number;
+}
+export interface RunningGame<State, Private = Json> {
+    /** This seat's move. A player sends it as an action (resolves when queued at the host); the host applies its own move (resolves when published). Refusals go to `onReject`. */
+    act(name: string, data?: Json): Promise<void>;
+    /** A host button: runs `commands[name]` on the host. Other pages get a `GameRejection` (`host_only`). */
+    command(name: string, data?: Json): Promise<void>;
+    /** Refusals of this page's own moves; on the host also a failed `setup`. Returns an unsubscribe function. */
+    onReject(fn: (rejection: GameRejection) => void): () => void;
+    /** A frozen copy of the whole current state on the host page; `null` elsewhere. */
+    readonly state: State | null;
+    /** This seat's own view: `private_state` for a player, its own entry of `player_states` for a host who plays along, else `null`. */
+    privateState<T = Private>(): T | null;
+    /** Stop refereeing: unsubscribe, clear the timer and run no more effects. */
+    stop(): void;
+}
+/**
+ * Run a game definition on a page. On the host page it is the referee: it queues every action, applies the rule,
+ * publishes the three layers with `expected_version`, retries after a conflict, keeps timers and restores all of it
+ * after a reload. On other pages `act` sends actions and `onReject` hears refusals. The client's own behaviour does not change.
+ */
+export declare function runGame<State, Settings = Record<string, Json>, Data = null, Private = Json>(client: MiniEngine<any, any, Private>, definition: GameDefinition<State, Settings, Data>, options?: RunGameOptions): RunningGame<State, Private>;
+export interface GameTestOptions<Settings = Record<string, Json>> {
+    /** Seats by id, or as players; default `['p1', 'p2']`. Every seat counts as connected and ready. */
+    players?: (string | (Partial<Player> & {
+        id: string;
+    }))[];
+    /** The seat of a host who plays along; it must be one of `players`. */
+    hostPlayerId?: string | null;
+    settings?: Settings;
+    /** What data.json or the set would hold; it goes through the definition's `gameData`. */
+    gameData?: unknown;
+    set?: RoomSet | null;
+    /** The generator's seed; the same seed plays the same game. Default 1. */
+    seed?: number | string;
+    /** The clock at the start, in ms. Default 0. */
+    now?: number;
+    /** Default true: `Math.random()`, `Date.now()`, `new Date()` and `performance.now()` throw inside rules and views, and every state must be JSON within 64 KiB. */
+    strict?: boolean;
+}
+export interface GameTest<State, Settings = Record<string, Json>> {
+    readonly status: Lifecycle;
+    /** The whole current state; `null` before `start()`. */
+    readonly state: State | null;
+    readonly now: number;
+    readonly players: readonly Player[];
+    /** Running timers by id, with their due time. */
+    readonly timers: Readonly<Record<string, {
+        at: number;
+        data: Json;
+    }>>;
+    /** Every `ctx.award` so far, guests included. */
+    readonly awards: readonly {
+        player_id: string;
+        achievement_id: string;
+    }[];
+    /** Run `setup`, as when the host starts the room. */
+    start(): State;
+    /** A seat's move. Throws a `GameRejection` when the rule refuses it, or the rule's own exception. */
+    act(playerId: string, name: string, data?: Json): State;
+    /** A host button (`commands[name]`). Throws a `GameRejection` when refused. */
+    command(name: string, data?: Json): State;
+    /**
+     * Move the clock on. Due timers fire in order, each with `ctx.now` at its own due time. With `{ away: true }` the
+     * clock jumps first and the overdue timers fire at the end time, as on a host page that was away or reloaded.
+     */
+    advance(ms: number, options?: {
+        away?: boolean;
+    }): State;
+    /** A late joiner takes a seat. */
+    join(player: string | (Partial<Player> & {
+        id: string;
+    })): State | null;
+    /** A seat leaves or is removed. */
+    leave(playerId: string): State | null;
+    changeSettings(settings: Settings): State | null;
+    /** What a seat sees (`public_state` and its `private_state`), or the shared screen with `null`. */
+    view(playerId: string | null): {
+        public_state: Json;
+        private_state?: Json;
+    };
+    /** What the host would publish now: `public_state`, `host_state` and `player_states`. */
+    update(): {
+        public_state: Json;
+        host_state: Json;
+        player_states: Record<string, Json>;
+    };
+}
+/** Play a game definition in a test, without engine or network, with a fake clock and a fixed seed. */
+export declare function testGame<State, Settings = Record<string, Json>, Data = null>(definition: GameDefinition<State, Settings, Data>, options?: GameTestOptions<Settings>): GameTest<State, Settings>;
+
 // Only declarations marked "export" above are part of the public API.
 export {};
