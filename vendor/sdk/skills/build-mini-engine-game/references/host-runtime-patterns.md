@@ -1,6 +1,6 @@
 # Host-runtime patterns
 
-The scaffold's `assets/room.js` holds the queue (`enqueue`), `run`, the ready/start flow and the player list; `assets/app.js` holds the game. The starter templates are worked examples of these recipes: `quiz` (secrets in `host_state` and `player_states`, timers, own sets with an optional picture per question (§13), an achievement), `buzzer` (§9) and `beurten` (turns, players leaving, §12). These recipes extend them. Code is plain JavaScript with JSDoc types, checked by the game's `jsconfig.json`.
+The scaffold's `assets/room.js` holds the queue (`enqueue`), `run`, the ready/start flow and the player list; `assets/app.js` holds the game. The starter templates are worked examples of these recipes: `quiz` (secrets in `host_state` and `player_states`, a timer on the host tab (§8 shows the server timers of engine 0.10), own sets with an optional picture per question (§13), an achievement), `buzzer` (§9) and `beurten` (turns, players leaving, §12). These recipes extend them. Code is plain JavaScript with JSDoc types, checked by the game's `jsconfig.json`.
 
 **Or let the SDK run the loop (SDK 0.8+, served by Mini Engine 0.10+).** Instead of the hand-written host reducer of §2–§3, a game can write its rules as one definition (`setup`, `actions`, `view`, `on.timer`, …) and call `runGame(client, rules)`: the SDK then does the queue, `expected_version` and retries, the split over the three layers, timers, refusals back to the player and the resume after a host reload, and `testGame` plays the rules in a unit test. See `references/define-game.md` and the `quiz-regels` template. The layers (§1), validation, players leaving (§5) and the role pages stay the same; §9 (realtime buzzers and positions) still needs a hand-written loop.
 
@@ -197,9 +197,71 @@ button('open-display').onclick = () => {
 
 Hide the button when `room.config?.display_enabled === false`. The token travels in the URL fragment; the room shell stores it and strips it before loading the game. For a TV, open that URL on the TV's browser instead (copy it from the host).
 
-## 8. Timers
+## 8. Timers (engine 0.10+)
 
-There are no server timers for custom games. The host tab runs `setTimeout` and publishes the phase change through `enqueue`. Device clocks differ, so publish a deadline as information but let the host decide when time is up; show countdowns as approximate. When the order of fast reactions matters (who pressed first), do not compare device clocks either: use the engine's realtime `ts` (§9).
+The server keeps the time. The host sets a timer, the snapshot carries its deadline in server time, and when it runs out the server marks it `fired` and sends the host a `timer` event (at least once: see below). The countdown is the same on every phone and the TV, and time still runs out when the host tab stalls, sleeps or reloads. Do not run game time on `setTimeout` in the host tab or compare `Date.now()` across devices any more.
+
+```js
+// assets/logic.js: pure, so it can be tested.
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+export const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** Whether this timer belongs to the question that is open now. @param {GameState} game @param {import('/sdk/mini-engine.js').RoomTimer | undefined} timer */
+export const timerOf = (game, timer) => game.phase === 'answering' && timer !== undefined && isObject(timer.data) && timer.data.question === game.question;
+/** Whether time is up for the open question. @param {GameState} game @param {import('/sdk/mini-engine.js').RoomTimer | undefined} timer */
+export const timeIsUp = (game, timer) => timerOf(game, timer) && timer?.fired === true;
+```
+
+```js
+// Host referee. Put the time on the question first, then open it: a host that drops out in between
+// leaves a timer for a question that is not open, which its data makes harmless.
+async function ask(room, game, secrets) {
+  await client.timers.set('answer', room.settings.seconds * 1000, { question: game.question });
+  await publish(room, { ...game, phase: 'answering' }, secrets);
+}
+/** One step for both paths below; idempotent, because the phase changes when it publishes. */
+async function closeIfDue() {
+  const room = client.room;
+  if (!room || room.status !== 'running') return;
+  const game = /** @type {GameState} */ (room.public_state);
+  const timer = room.timers?.answer;
+  if (game.phase === 'answering' && !timerOf(game, timer)) {
+    // A reloaded host with an open question but no timer for it (it was cleared, or lost): set it again.
+    await client.timers.set('answer', room.settings.seconds * 1000, { question: game.question });
+    return;
+  }
+  if (!timeIsUp(game, timer)) return;
+  const next = reveal(game, secretsOf(room));
+  await publish(room, next.game, next.secrets);
+}
+if (role === 'host') {
+  client.on('timer', () => enqueue(closeIfDue));    // right after the snapshot that says fired: true
+  client.on('snapshot', () => enqueue(closeIfDue)); // also after a reload, or when the event was lost
+}
+// Everyone answered early: reveal, and clear the timer so it cannot close the next question.
+//   await publish(room, next.game, next.secrets); await client.timers.clear('answer');
+```
+
+```js
+// Player and display: count down on the server clock. Never Date.now(): phone clocks differ by seconds.
+import { timerOf } from './logic.js';
+let frame = 0;
+function drawCountdown() {
+  const room = client.room;
+  const timer = room?.timers?.answer;
+  const live = room && timer && timerOf(/** @type {GameState} */ (room.public_state), timer) ? timer : null;
+  $('countdown').textContent = live ? String(Math.ceil(client.clock.remaining(live.deadline) / 1000)) : '';
+  frame = live && !live.fired ? requestAnimationFrame(drawCountdown) : 0;
+}
+client.on('snapshot', () => { if (!frame) drawCountdown(); });
+```
+
+- **The snapshot decides, the event is a nudge.** `room.timers` is `{[id]: {deadline, data, fired}}` for every role, absent when the room has none. A fired timer stays (`fired: true`) until the host clears or replaces it, or a new lobby starts. The `timer` event comes right after that snapshot, **at least once**: the engine sends it again after the first snapshot of every new host connection until the host confirms it, so a frozen tab, a half-open connection or an engine restart cannot lose it. The SDK confirms it by itself and fires the event once per client per id and deadline; after a reload it can fire again. Handling the event and the snapshot with one idempotent step, as above, covers all of it.
+- **Tag every timer with `data`** (≤ 256 bytes of JSON, public: no secrets) and check it, on the host and when drawing. Setting the same id again replaces the timer, but a forgotten one from an earlier question must never close the current one.
+- **Clear what you no longer need.** When a phase ends early, `client.timers.clear(id)`. At most 16 timers per room, fired ones included; a new id pushes out the confirmed fired timer that ran out first (never one the host has not confirmed), otherwise `timer_limit`. A fixed id per kind of timer (`answer`, `turn`) never runs into it.
+- **Long turns work, up to three days.** 1 s to 7 days. A running timer keeps the room alive until 12 h after its deadline, but at most 72 h after the room's last activity (a command, or a connected page), so a turn can take a day or two while every phone is locked. `lifecycle('lobby')` clears all timers; `running` and `finished` keep them (a "back to the lobby in 30 s" timer is fine). `realtime.reset()` does not touch them.
+- **Versions do not move.** Setting, clearing and firing never bump `room.version`, so they never conflict with `setState`; never drop a snapshot because its version is unchanged.
+- **The clock.** `client.clock.now()` is the server time on this device, off by at most `client.clock.rtt / 2` (typically 5–50 ms). It measures again when the page becomes visible, and after a device clock jump. It starts measuring when you first use it or a snapshot carries a timer, and is `Date.now()` until then (and on engines before 0.10, where `clock.synced` stays `false`).
+- Only the host of a browser-host game sets timers; players and the display get `forbidden`. Short reaction windows (who pressed first) still use realtime `ts` (§9); a timer is for "time is up".
 
 ## 9. Realtime: buzzers and positions (engine 0.5+)
 

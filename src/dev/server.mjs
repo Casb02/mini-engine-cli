@@ -225,6 +225,7 @@ class DevSession {
 
   observe(type, code, extra) {
     if (type === 'award') this.log(`${extra.player} kreeg ${extra.title}`);
+    if (type === 'timer') this.log(extra.host ? `Timer ${extra.id} liep af.` : `Timer ${extra.id} liep af; de spelleider krijgt hem als hij terug is.`);
     if (type === 'leak') this.warn(describeLeak(extra, code === this.code ? null : code));
     if (type === 'leak-notice') this.warn(extra);
     if (code !== this.code) return;

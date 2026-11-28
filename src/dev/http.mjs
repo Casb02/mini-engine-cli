@@ -47,6 +47,7 @@ const SHAPES = {
   settings: { expected_version: 'u64', settings: 'value' },
   lifecycle: { status: 'status' },
   award: { player_id: 'string', achievement_id: 'string' },
+  timer: { ms: 'u64', data: 'value?' },
 };
 
 const csp = (frameAncestors, frameSrc = "'self'") =>
@@ -372,6 +373,15 @@ export function createApp({ engine, project, session, launcherPort, lanHosts = [
         return json(200, engine.award(code, bearer(req), input.player_id, input.achievement_id));
       },
     ],
+    [
+      'PUT',
+      '/api/v1/rooms/:code/timers/:id',
+      async ({ code, id }, { req }) => {
+        const input = await readBody(req, SHAPES.timer);
+        return json(200, engine.setTimer(code, bearer(req), id, input.ms, input.data));
+      },
+    ],
+    ['DELETE', '/api/v1/rooms/:code/timers/:id', ({ code, id }, { req }) => json(200, engine.clearTimer(code, bearer(req), id))],
     ['GET', '/api/v1/rooms/:code/ws', (_, { req }) => ({ status: 400, type: 'text/plain; charset=utf-8', body: handshakeProblem(req) ?? 'WebSocket request could not be upgraded' })],
     ['GET', '/sdk/mini-engine.js', () => bytes(readFileSync(new URL('dist/mini-engine.js', SDK)), 'text/javascript')],
     ['GET', '/sdk/mini-engine.d.ts', () => bytes(readFileSync(new URL('types/mini-engine.d.ts', SDK)), 'text/plain; charset=utf-8')],
