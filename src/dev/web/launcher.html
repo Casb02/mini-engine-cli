@@ -17,11 +17,25 @@
       <div class="actions">
         <button id="add-player" class="button" type="button">Speler toevoegen</button>
         <button id="new-room" class="button" type="button">Nieuwe kamer</button>
+        <button id="chaos" class="button switch" type="button" aria-pressed="false" aria-describedby="chaos-help" title="Slechte wifi nabootsen: storingen per stoel en de budgetmeters" hidden>Chaos</button>
       </div>
     </header>
     <section id="phones" class="phones" hidden>
       <div id="phones-qr" class="phones-qr"></div>
       <p>Telefoons op hetzelfde wifi doen mee via <a id="phones-url"></a></p>
+    </section>
+    <section id="budget" class="budget" aria-label="Budget van de kamer" hidden>
+      <div class="meter-item">
+        <span id="state-name" class="meter-name">State</span>
+        <span id="state-meter" class="meter" role="meter" aria-labelledby="state-name" aria-valuemin="0" aria-valuemax="65536" aria-valuenow="0"><span></span></span>
+        <span id="state-text" class="meter-text"></span>
+      </div>
+      <div class="meter-item">
+        <span id="realtime-name" class="meter-name">Realtime</span>
+        <span id="realtime-meter" class="meter" role="meter" aria-labelledby="realtime-name" aria-valuemin="0" aria-valuemax="60" aria-valuenow="0"><span></span></span>
+        <span id="realtime-text" class="meter-text"></span>
+      </div>
+      <p id="chaos-help" class="budget-help"></p>
     </section>
     <section id="problem" class="problem" role="alert" hidden>
       <h2>De game heeft een fout</h2>
@@ -29,6 +43,7 @@
       <p>De stoelen spelen door met de laatste goede versie. Na het herstellen laden ze vanzelf opnieuw.</p>
     </section>
     <p id="notice" class="notice" role="status" hidden></p>
+    <p id="chaos-live" class="sr-only" role="status"></p>
     <main id="seats" class="seats" aria-label="Stoelen"></main>
     <script type="module" src="/__me/launcher.js"></script>
   </body>
