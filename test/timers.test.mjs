@@ -154,6 +154,26 @@ describe('the dev engine keeps room timers like the engine', () => {
     engine.close('server_shutdown');
   });
 
+  test('settings are at most 64 levels deep when a room is made and when they change', () => {
+    const schema = { type: 'object', properties: { rounds: { type: 'integer' } }, additionalProperties: false };
+    const game = { ...metadata, default_settings: { rounds: 3 }, settings_schema: schema };
+    const engine = new DevEngine({ game: { metadata: game, data: {} } });
+    const config = { host_mode: 'moderator', display_enabled: true, allow_late_join: false };
+    const make = settings => engine.createWithOptions(game, 4, settings, { config, accountId: null, set: null, name: null });
+    // The settings object itself is the first level.
+    assert.ok(make({ rounds: 3, deep: nested(MAX_JSON_DEPTH - 1) }).code, 'the deepest allowed');
+    assert.throws(() => make({ rounds: 3, deep: nested(MAX_JSON_DEPTH) }), tooDeep('settings'));
+    // Through the routes the flat settings schema refuses a nested value first, with the same code.
+    assert.throws(() => engine.createRoom({ game_id: 'klok', settings: { rounds: nested(MAX_JSON_DEPTH) } }), error => code(error) === 'invalid_request');
+    const host = engine.createRoom({ game_id: 'klok' });
+    for (const settings of [{ rounds: nested(MAX_JSON_DEPTH) }, { deep: nested(MAX_JSON_DEPTH) }]) {
+      assert.throws(() => engine.settings(host.code, host.token, { expected_version: 0, settings }), error => code(error) === 'invalid_request');
+    }
+    const view = engine.snapshot(host.code, host.token);
+    assert.deepEqual([view.version, view.settings], [0, { rounds: 3 }], 'nothing changed');
+    engine.close('server_shutdown');
+  });
+
   test('a new lobby clears the timers; a room without timers has no timers field', () => {
     const { engine, host, player } = room();
     assert.equal('timers' in engine.snapshot(host.code, host.token), false);
