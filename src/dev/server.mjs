@@ -5,8 +5,9 @@ import { createServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { basename, relative, sep } from 'node:path';
 import { CliError } from '../errors.mjs';
+import { Chaos } from './chaos.mjs';
 import { DevEngine } from './engine.mjs';
-import { EngineError, notFound } from './errors.mjs';
+import { bad, conflict, EngineError, notFound } from './errors.mjs';
 import { createApp } from './http.mjs';
 import { describeLeak, LEAK_FILE, loadLeakRules } from './leaks.mjs';
 import { mediaFolder, readMedia, setImageChecker } from './media.mjs';
@@ -125,8 +126,9 @@ class DevProject {
 }
 
 class DevSession {
-  constructor({ engine, project, allocate, release = async () => {}, log, warn = log, notify }) {
+  constructor({ engine, project, allocate, release = async () => {}, log, warn = log, notify, chaos = null }) {
     this.engine = engine;
+    this.chaos = chaos;
     this.project = project;
     this.allocate = allocate;
     this.release = release;
@@ -159,6 +161,7 @@ class DevSession {
   }
 
   async newRoom() {
+    const previous = this.code;
     if (this.code && this.host?.credential) {
       try {
         this.engine.delete(this.code, this.host.credential.token);
@@ -166,6 +169,7 @@ class DevSession {
         this.code = null;
       }
     }
+    if (previous) this.chaos?.forgetRoom(previous);
     if (this.project.metadata.has_display && !this.display) this.display = { port: await this.allocate(), credential: null };
     for (const seat of this.players.filter(entry => entry.remote)) await this.release(seat.port);
     this.players = this.players.filter(seat => !seat.remote);
@@ -251,7 +255,31 @@ class DevSession {
       hash: credential ? encodeURIComponent(JSON.stringify(credential)) : null,
       connected,
       error,
+      chaos: credential && this.chaos ? this.chaos.status(credential.token) : null,
     };
+  }
+
+  /** A seat of the overview by its id (host, display, player-1, …), with its credential. */
+  seatById(id) {
+    if (id === 'host' && this.host) return { role: 'host', label: 'Spelleider', credential: this.host.credential, remote: false };
+    if (id === 'display' && this.display) return { role: 'display', label: 'Scherm', credential: this.display.credential, remote: false };
+    const player = this.players[Number(/^player-([1-9]\d*)$/.exec(id ?? '')?.[1]) - 1];
+    return player ? { role: 'player', label: player.name, credential: player.credential, remote: Boolean(player.remote), player } : null;
+  }
+
+  /** A player who left takes the same seat again, with a new credential, when the room lets players join. */
+  async rejoin(id) {
+    const found = this.seatById(id);
+    if (!found) throw notFound('seat_not_found', 'Deze stoel bestaat niet.');
+    if (found.role !== 'player') throw bad('Alleen een speler kan weer meedoen.');
+    if (found.remote) throw conflict('remote_seat', `${found.label} speelt op een ander apparaat en doet opnieuw mee via de aanmeldpagina.`);
+    const presence = this.code ? this.engine.presence(this.code) : null;
+    if (!presence) throw conflict('room_closed', 'De kamer is gesloten. Maak een nieuwe kamer.');
+    if (found.credential?.code === this.code && found.credential.player_id in presence.players) throw conflict('still_seated', `${found.label} zit nog in de kamer.`);
+    found.player.credential = this.engine.join(this.code, found.label);
+    found.player.error = null;
+    this.log(`${found.label} doet weer mee.`);
+    this.notify();
   }
 
   state() {
@@ -271,16 +299,19 @@ class DevSession {
       const credential = presence ? this.display.credential : null;
       seats.push(leaked(this.seat('display', 'display', 'Scherm', this.display.port, credential, Boolean(presence?.display), presence && !credential ? 'Deze kamer heeft geen scherm.' : null), item => item.display));
     }
+    // A player who left can take the seat again while the room lets players join.
+    const info = presence ? this.engine.info(this.code) : null;
+    const joinable = Boolean(info && (info.status === 'lobby' || (info.status === 'running' && info.config.allow_late_join)));
     this.players.forEach((player, index) => {
       const credential = presence ? player.credential : null;
       const id = credential?.player_id;
       const left = credential && presence && !(id in presence.players);
-      seats.push(
-        leaked(
-          this.seat(`player-${index + 1}`, 'player', player.name, player.port, left ? null : credential, Boolean(id && presence?.players[id]), left ? 'Deze speler zit niet meer in de kamer.' : player.error, Boolean(player.remote)),
-          item => Boolean(id) && item.viewers.includes(id),
-        ),
+      const seat = leaked(
+        this.seat(`player-${index + 1}`, 'player', player.name, player.port, left ? null : credential, Boolean(id && presence?.players[id]), left ? 'Deze speler zit niet meer in de kamer.' : player.error, Boolean(player.remote)),
+        item => Boolean(id) && item.viewers.includes(id),
       );
+      if (left) Object.assign(seat, { left: true, rejoin: joinable && !player.remote });
+      seats.push(seat);
     });
     return {
       game: { id: metadata.id, title: metadata.title, version: metadata.version, has_display: metadata.has_display, max_players: metadata.max_players },
@@ -289,6 +320,7 @@ class DevSession {
       set: this.project.roomSet,
       room: presence ? { code: this.code, status: presence.status, version: presence.version } : null,
       join: this.joinUrl ?? null,
+      chaos: this.chaos ? this.chaos.overview(presence ? this.code : null) : null,
       seats,
     };
   }
@@ -327,7 +359,8 @@ export async function startDev({ dir, port = 3170, players = 2, setFile = null, 
   const phonePorts = new Set();
   let joinPort = null;
   const engine = new DevEngine({ game: project, observe: (type, code, extra) => session?.observe(type, code, extra) });
-  const app = createApp({ engine, project, session: () => session, launcherPort: () => launcherPort, lanHosts, joinPort: () => joinPort, phonePorts: () => phonePorts });
+  const chaos = new Chaos({ engine, session: () => session, log: text => log(text), warn: text => warn(text), notify: () => notify() });
+  const app = createApp({ engine, project, session: () => session, launcherPort: () => launcherPort, lanHosts, joinPort: () => joinPort, phonePorts: () => phonePorts, chaos });
   const notify = () => {
     if (pending) return;
     pending = setTimeout(() => {
@@ -396,7 +429,7 @@ export async function startDev({ dir, port = 3170, players = 2, setFile = null, 
     }
   }
 
-  session = new DevSession({ engine, project, allocate, release, log, warn, notify });
+  session = new DevSession({ engine, project, allocate, release, log, warn, notify, chaos });
   const lanUrl = lan && lanHosts.length ? `http://${lanHosts[0]}:${joinPort}/join` : null;
   session.joinUrl = lanUrl;
   try {
@@ -467,6 +500,7 @@ export async function startDev({ dir, port = 3170, players = 2, setFile = null, 
     project,
     session,
     engine,
+    chaos,
     async close() {
       watcher?.close();
       if (setFile) unwatchFile(setFile);
@@ -475,6 +509,7 @@ export async function startDev({ dir, port = 3170, players = 2, setFile = null, 
       await reloading;
       engine.close('server_shutdown');
       await new Promise(resolve => setTimeout(resolve, 50));
+      chaos.close();
       app.shutdown();
       await Promise.all(
         servers.map(

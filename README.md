@@ -243,6 +243,31 @@ geheim data.json:vragen[].uitleg   # een opmerking mag ook achter een regel
 - `#` begint een opmerking, behalve tussen aanhalingstekens in een sleutel zoals `["a#b"]`.
 - Na een wijziging leest `me dev` het bestand opnieuw, zonder de stoelen te herladen. Een fout erin zie je net als een fout in het manifest.
 
+### Slechte wifi nabootsen
+
+Een avond met haperende wifi test je met één schakelaar: **Chaos** rechtsboven in het overzicht. Elke stoel krijgt dan een paar kleine knoppen onder zijn naam:
+
+| Knop | Bij | Wat er gebeurt |
+| --- | --- | --- |
+| **Op slot** | elke stoel | De verbinding valt meteen weg, zonder `closed`-bericht. Twintig seconden lang wacht een nieuwe verbinding van die stoel; daarna gaat ze door en is de stoel vanzelf terug. Het overzicht telt af (*Offline, nog 14 s.*) en de pagina is zolang niet te bedienen. Nog eens drukken haalt hem meteen van slot. |
+| **Stil** | elke stoel | De verbinding blijft open, maar twintig seconden lang gaat er niets heen of terug, ook geen ping. De spelleider ziet de stoel dus nog als verbonden. Daarna komt wat bleef hangen alsnog aan, in volgorde. |
+| **Vertraging** | elke stoel | Elk bericht van en naar die stoel komt 800 ms later aan, per richting, in dezelfde volgorde. Aan en uit. |
+| **Dubbele actie** | spelers | De volgende actie komt twee keer aan, als een tweede tik: de kopie heeft een eigen `request_id` en, als de actie er een had, een eigen `action_id`. De client krijgt twee acks. De engine ontdubbelt acties voor een browserhost niet, dus je host moet dit zelf aankunnen. Ontdubbel niet op `request_id`: dat is een teller per client, die na een herlaad opnieuw begint en bij twee spelers gelijk kan zijn. |
+| **Verversen** | spelleider | Het tabblad van de spelleider ververst en haalt de sessie uit de browser, zoals bij F5. |
+| **Vertrekken** | spelers | De speler verlaat de kamer, ook midden in het spel, zoals met `leave`. |
+
+**Op slot** en **Stil** zijn twee kanten van een telefoon die op slot gaat. Valt de verbinding weg, dan merkt de engine dat meteen. Blijft ze half open, dan merkt de echte engine een stille telefoon pas na 45 tot 60 seconden, als de heartbeat het opgeeft; tot dan ziet je host de speler als verbonden. Met **Stil** test je dat tweede geval.
+
+Het gebeurt op de websocket van die stoel, in een eigen laag tussen de stoel en de nagebootste engine (`src/dev/chaos.mjs`); de engine merkt er niets van. Een stoel is zijn sessie, dus ook een stoel in een eigen tabblad of een telefoon met `--lan` doet mee. Acties via de HTTP-API (`POST /api/v1/rooms/CODE/actions`) gaan er niet doorheen. De terminal zegt wat er gebeurt en wanneer een stoel weer verbonden is. Na elke storing werkt de stoel weer gewoon, en **Chaos** uit zet alles terug zonder `me dev` opnieuw te starten. Een speler die vertrok (ook via je spel) haal je in de lobby terug met **Weer laten meedoen** op zijn plek; tijdens het spel kan dat alleen als later aansluiten aan staat, en anders na **Nieuwe kamer**. Een telefoon die vertrok, doet opnieuw mee via de aanmeldpagina.
+
+Met Chaos aan staan onder de balk ook de budgetmeters van de kamer: de state tegen 64 KiB (`public_state`, `host_state` en `player_states` samen, zoals de engine telt) en de realtime-berichten per seconde tegen 60, van de drukste verbinding. Die meting loopt altijd, maar met Chaos uit blijft het overzicht stil. Weigert de engine een `set_state` met `state_too_large`, of stuurt een verbinding meer dan 60 realtime-berichten in één seconde, dan waarschuwt de terminal één keer per soort per kamer en verschijnen de meters ook met Chaos uit:
+
+```
+Kamer HWKRTZ: Dani stuurde meer dan 60 realtime-berichten in één seconde. De engine staat 60 per seconde per verbinding toe; bij aanhoudend verkeer daarboven raakt de buffer van 120 leeg en gooit hij berichten weg (rt.throttled).
+```
+
+Een script doet hetzelfde met `POST /__me/chaos` op het overzicht, bijvoorbeeld `{"kind":"switch","on":true}` en dan `{"kind":"lock","seat":"player-1","ms":1500}`. `seat` is `host`, `display` of `player-1`, `player-2` … in de volgorde van het overzicht. `kind` is `lock`, `silence`, `delay`, `double`, `leave` of `refresh`, met `on` (`true` of `false`) voor aan of uit; `ms` (een geheel getal van 100 tot 120000) kiest bij `lock` en `silence` een andere duur. `refresh` meldt alleen dat de spelleider ververst; herladen doet het overzicht. Weer laten meedoen is `POST /__me/rejoin` met `{"seat":"player-1"}`, ook met Chaos uit. Het antwoord is steeds de stand van het overzicht, zoals `GET /__me/state`.
+
 ### Afbeeldingen in een eigen set
 
 Een veld `{ "type": "string", "format": "image" }` in een set-schema is een afbeelding. Op de server uploadt een speler die in de set-editor; in de set staat dan `"/media/<id>"`, en de game toont hem met `<img src="…">`. Uploaden op de server vraagt ruimte, die bij het account hoort (vanaf Mini Engine 0.8.1): een account met een dev key heeft 250 MB, een beheerder 1 GB en ieder ander niets. Wie (meer) ruimte wil, vraagt die aan op de set-pagina van de site; een beheerder kent die aanvraag toe of wijst haar af, en kan de ruimte per account zetten (zie [Beheer](#beheer)). Is de ruimte op, dan weigert de server nieuwe uploads met 409 `quota_media`. Lokaal test je zo'n set met `--set`: zet de afbeeldingen in een map `media/` naast het set-bestand en noem ze in de set met `/media/<naam>`:

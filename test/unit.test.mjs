@@ -404,7 +404,9 @@ describe('me dev access from the network', () => {
       newRoom: async () => calls.push('room'),
       addPlayer: async () => calls.push('player'),
       addPhone: async name => ({ label: name, remote: true }),
+      rejoin: async seat => calls.push(`rejoin ${seat}`),
     }),
+    chaos: { command: async input => calls.push(`chaos ${input.kind}`), serve: () => {} },
     launcherPort: () => LAUNCHER,
     lanHosts: ['192.168.1.5'],
     joinPort: () => JOIN,
@@ -441,9 +443,9 @@ describe('me dev access from the network', () => {
 
   test('a phone gets 403 on the overview, its events, new rooms and new players, whatever Host it sends', async () => {
     for (const port of [LAUNCHER, PHONE, LOCAL_SEAT]) {
-      for (const [method, path] of [['GET', '/__me/state'], ['GET', '/__me/events'], ['POST', '/__me/room'], ['POST', '/__me/players']]) {
+      for (const [method, path] of [['GET', '/__me/state'], ['GET', '/__me/events'], ['POST', '/__me/room'], ['POST', '/__me/players'], ['POST', '/__me/chaos'], ['POST', '/__me/rejoin']]) {
         for (const host of ['192.168.1.5', '127.0.0.1']) {
-          const result = await send(port, method, path, { host, body: method === 'POST' ? {} : undefined });
+          const result = await send(port, method, path, { host, body: method === 'POST' ? { kind: 'switch', on: true, seat: 'player-1' } : undefined });
           assert.ok([403, 421].includes(result.status), `${method} ${path} on ${port} as ${host}: ${result.status}`);
           assert.doesNotMatch(result.text, /geheim/);
         }
@@ -490,6 +492,8 @@ describe('me dev access from the network', () => {
     const state = await send(LAUNCHER, 'GET', '/__me/state', { remote: '127.0.0.1', host: '127.0.0.1' });
     assert.equal(state.status, 200);
     assert.equal((await send(LAUNCHER, 'POST', '/__me/room', { remote: '127.0.0.1', host: '127.0.0.1' })).status, 200);
-    assert.deepEqual(calls, ['room']);
+    assert.equal((await send(LAUNCHER, 'POST', '/__me/chaos', { remote: '127.0.0.1', host: '127.0.0.1', body: { kind: 'switch', on: true } })).status, 200);
+    assert.equal((await send(LAUNCHER, 'POST', '/__me/rejoin', { remote: '127.0.0.1', host: '127.0.0.1', body: { seat: 'player-1' } })).status, 200);
+    assert.deepEqual(calls, ['room', 'chaos switch', 'rejoin player-1']);
   });
 });
