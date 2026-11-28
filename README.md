@@ -178,11 +178,71 @@ cd mijn-spel
 me dev
 ```
 
-`me dev` controleert eerst `manifest.json` zoals `me game upload` dat doet en start dan een kleine server die de engine nabootst voor games met `runtime: "host"`: kamers, spelers en klaar zijn, state met versies, acties naar de spelleider, realtime, achievements en game-data (of een eigen set met `--set`). In de browser zie je de spelleider, het tv-scherm en de spelers naast elkaar. Elke stoel draait op een eigen poort, dus elke speler heeft een eigen sessie, net als op een eigen telefoon. Met **Speler toevoegen** schuift er iemand aan, met **Nieuwe kamer** begin je opnieuw. Is `default_host_mode` `"playing"`, dan speelt de spelleider mee zoals op de echte engine: hij heeft een eigen stoel die altijd klaar staat, en elke snapshot heeft `host_player_id`.
+`me dev` controleert eerst `manifest.json` zoals `me game upload` dat doet en start dan een kleine server die de engine nabootst voor games met `runtime: "host"`: kamers, spelers en klaar zijn, state met versies, acties naar de spelleider, realtime, achievements en game-data (of een eigen set met `--set`). In de browser zie je de spelleider, het tv-scherm en de spelers naast elkaar. Elke stoel draait op een eigen poort, dus elke speler heeft een eigen sessie, net als op een eigen telefoon. Met **Speler toevoegen** schuift er iemand aan, met **Nieuwe kamer** begin je opnieuw. Is `default_host_mode` `"playing"`, dan speelt de spelleider mee zoals op de echte engine: hij heeft een eigen stoel die altijd klaar staat, en elke snapshot heeft `host_player_id`. Net als de engine sinds 0.10 stuurt `me dev` een client die daarom vraagt (de SDK doet dat sinds 0.8) alleen wat voor hem veranderde: een klein `presence`-frame als iemand verbindt, wegvalt of zich klaarzet, een `version`-frame als zijn rol alleen een nieuwe versie ziet, en niets als zijn projectie gelijk bleef. Zie [het websocketprotocol](https://docs.miniengine.nl/api/websocket.html#alleen-wat-jou-raakt).
 
 Pas je iets aan in de map, dan laden de stoelen opnieuw en blijft de kamer bestaan. Een fout in het manifest zie je in het overzicht en in de terminal. Gekregen achievements verschijnen in de terminal. De kamer krijgt de `default_host_mode` uit het manifest; wil je lokaal TV of een aparte spelleider proberen, zet die dan even als standaard. Alles staat alleen in het geheugen; stoppen doe je met Ctrl+C.
 
 Het overzicht en elke stoel bedienen dezelfde adressen als de server, zoals `/api/v1/rooms` en `/room/CODE/ROL`. Zo kan een script met Playwright een hele kamer bespelen; de skill `build-mini-engine-game` levert daarvoor `scripts/play.mjs`.
+
+### Geheimen die uitlekken
+
+De meest gemaakte fout in een eigen spel is een waarde uit `host_state` of `data.json` die in `public_state` of bij een andere speler belandt, zodat iedereen het antwoord al ziet. `me dev` kijkt daarom na elke `set_state` of een geheim te zien is voor wie het niet hoort te zien. Is dat zo, dan meldt de terminal het:
+
+```
+Lek: host_state.answer → public_state.round.hint
+  Dani, Sander en het scherm zien "Venus" terwijl het nog geheim is. Hoort het zo, zet dan de regel hierboven in .meleaks.
+```
+
+In het overzicht krijgen de stoelen die het zien een rode rand, met het pad en de waarde die die stoel ziet. In een tv-kamer is de pagina van de spelleider het gedeelde scherm, dus die wordt ook rood. Een spelleider die meedoet of alleen leidt, mag alles zien. Elk lek komt één keer in de terminal. Na een herlading (ook van alleen `.meleaks`), in een nieuwe ronde en bij **Nieuwe kamer** begint dat opnieuw, en een lek met een andere waarde meldt `me dev` ook opnieuw: zo zie je of je oplossing werkt.
+
+Een melding moet bijna altijd kloppen. Daarom kijkt `me dev` alleen naar velden met een geheime naam, en mist hij liever een lek dan dat hij vals alarm geeft.
+
+Wat geheim is:
+
+- Een tekst in een veld met een geheime naam in `host_state`, `player_states` of `data.json` (of de set van `--set`). In een lijst tellen de naam van de lijst en de namen eronder.
+- Een geheime naam heeft een van deze woorden: `answer`, `antwoord`, `solution`, `oplossing`, `secret`, `geheim`, `geheime`, `word`, `woord`, `correct`, `juist` of `juiste`; in `host_state` en `player_states` ook `rol` of `role`. Is een rol in je spel openbaar (wie er tekent), dan geeft dat één melding die je in `.meleaks` toestaat. `me dev` knipt een naam in woorden bij hoofdletters (camelCase), `_`, `-` en cijfers: `correctAnswer`, `juiste_antwoord`, `geheimeRol` en `answer2` tellen, `geheimwoord` niet.
+- Met `option`, `keuze`, `choice`, `hint` of `tip` erin telt een naam niet, behalve als `correct`, `juist` of `juiste` erin staat (`correctOption`, `juisteKeuze`). `right` en `goed(e)` tellen alleen naast zo'n woord of naast `answer` of `antwoord` (`rightChoice`). `answers` en `antwoorden` zijn meestal de keuzes en tellen niet.
+- Een heel getal met een geheime naam naast één lijst met teksten maakt die keuze geheim, zoals `correct: 2` naast `answers` in de quiz. Telt de naam iets (`count`, `aantal`, `total`, `totaal`, `score`, `punten`, `points`, `num` of `number`, zoals `correctCount`), dan is het geen keuze.
+- Met `geheim <pad>` in `.meleaks` maak je meer velden geheim, zoals `geheim player_states.*.hand`, of de plek in Spyfall: `geheim host_state.locatie` en `geheim player_states.*.locatie`.
+- Nooit geheim: teksten met minder dan 4 letters of cijfers, teksten van alleen cijfers, getallen, booleans, spelersnamen en -id's, de kamercode, de instellingen en de titels van het spel en de set.
+
+Wanneer het een lek is:
+
+- Een geheim telt ook in een langere tekst, als hele woorden en zonder op hoofdletters te letten: `Venus` in `Het is venus!`. Een geheim van meer dan 12 woorden telt alleen als de hele tekst gelijk is.
+- `public_state` zien alle spelers die het geheim niet zelf hebben, het scherm, en in een tv-kamer de tv.
+- In de `player_states` van een andere speler is het geheim van een speler alleen een lek als de tekst over de eigenaar gaat: onder zijn id of naam, naast een veld `id` (of `player`, `player_id`, `speler`, `speler_id`) met zijn id, of in een zin met zijn naam. Heeft die andere speler hetzelfde geheim, zoals twee weerwolven, dan is het gedeeld.
+- Een geheim van de spelleider of uit `data.json` mag de spelleider aan één of meer spelers geven. Krijgt elke speler het (twee of meer), dan is het niet meer geheim en meldt `me dev` het.
+- Een heel item in een lijst van twee of meer, naast een item dat geen geheim van dezelfde eigenaar is, verraadt niets: de keuzes bij een vraag, de rollen in dit spel, de anonieme antwoorden in Fibbage. Een zin in een lijst is geen keuze.
+- Alleen op het moment dat een tekst geheim wordt, vergeleken met de `set_state` ervoor. Een geheim in `host_state` of `player_states` is dan nieuw op die plek, voor die eigenaar. Een geheim veld van een record in een lijst (een vraag met antwoord, in `data.json` of in `host_state`) wordt geheim zodra het record voor het eerst te zien is, herkend aan een tekst van dat record die nergens anders staat; het antwoord van een vraag die niet te zien is, is toeval. Een woord uit een voorraad in `data.json`, zoals `secretWords`, wordt geheim zodra het in `host_state` of `player_states` komt.
+- Stond de tekst in de `set_state` ervoor al op dezelfde plek in `public_state`, dan was hij al openbaar.
+- Lukt de controle van een `set_state` niet binnen 50 ms, dan slaat `me dev` hem over en zegt dat één keer per kamer. Bij de volgende `set_state` controleert hij de overgeslagen eerst, zodat een lek vlak daarna niet wegvalt.
+- Staat er na drie `set_state`s wel tekst in `host_state` of `player_states`, maar geen enkel veld met een geheime naam, dan zegt de terminal één keer per kamer hoe je ze markeert.
+
+Wat `me dev` daardoor niet ziet:
+
+- velden zonder geheime naam, zoals `hand`, `kaarten`, `locatie`, `code` of wat spelers schreven; maak ze geheim met `geheim` in `.meleaks`;
+- geheime getallen, want die zijn niet te onderscheiden van een score;
+- een geheim dat pas in een latere `set_state` te zien is, zoals een hint halverwege een ronde, want dat lijkt op een onthulling;
+- een geheim van de spelleider dat bij een deel van de spelers belandt.
+
+Eén vals alarm blijft mogelijk: komt een antwoord pas bij de onthulling in `host_state`, zonder de vraag ernaast, dan lijkt dat op een lek. Zet de vraag in hetzelfde object, of sta het toe in `.meleaks`.
+
+Met een bestand `.meleaks` in de map van je spel stuur je de controle bij. Net als `.meignore` wordt het niet geüpload.
+
+```
+# Het thema is geheim, maar de titel mag het noemen.
+host_state.geheim_thema → public_state.titel
+# Spyfall: de plek is geheim, de spion krijgt hem niet.
+geheim host_state.locatie
+geheim player_states.*.locatie
+geheim player_states.*.hand
+geheim data.json:vragen[].uitleg   # een opmerking mag ook achter een regel
+```
+
+- Een regel met `→` (of `->`) staat een lek toe; kopieer hem uit de melding. `*` is een speler of één sleutel, `[]` elke plek in een lijst, en een pad geldt ook voor alles eronder. Een `*` als hele kant is elk pad.
+- `geheim <pad>` maakt een veld van `host_state`, `player_states` of `data.json` geheim.
+- `#` begint een opmerking, behalve tussen aanhalingstekens in een sleutel zoals `["a#b"]`.
+- Na een wijziging leest `me dev` het bestand opnieuw, zonder de stoelen te herladen. Een fout erin zie je net als een fout in het manifest.
 
 ### Afbeeldingen in een eigen set
 

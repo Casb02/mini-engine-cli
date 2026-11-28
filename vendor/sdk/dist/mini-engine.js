@@ -163,6 +163,7 @@ var joinRoom = (code, name) => new ApiClient().joinRoom(code, name);
 
 // src/client.ts
 var transientReasons = /* @__PURE__ */ new Set(["host_lagged", "heartbeat_timeout", "rate_limit", "server_shutdown"]);
+var features = ["presence", "dedupe"];
 var actionSequence = 0;
 var senderOf = (from) => typeof from === "string" ? from : from.role === "player" ? String(from.player_id ?? "") : from.role;
 var fromOf = (value) => {
@@ -325,6 +326,25 @@ var RealtimeChannel = class {
     this.values = /* @__PURE__ */ new Map();
   }
 };
+function withPresence(room, frame) {
+  const updates = /* @__PURE__ */ new Map();
+  for (const item of Array.isArray(frame.players) ? frame.players : []) {
+    if (item && typeof item === "object") updates.set(String(item.id), item);
+  }
+  return {
+    ...room,
+    host_connected: typeof frame.host_connected === "boolean" ? frame.host_connected : room.host_connected,
+    players: room.players.map((player) => {
+      const update = updates.get(player.id);
+      if (!update) return player;
+      return {
+        ...player,
+        connected: typeof update.connected === "boolean" ? update.connected : player.connected,
+        ready: typeof update.ready === "boolean" ? update.ready : player.ready
+      };
+    })
+  };
+}
 function listen(map, name, fn) {
   if (!map.has(name)) map.set(name, /* @__PURE__ */ new Set());
   map.get(name).add(fn);
@@ -415,7 +435,7 @@ var MiniEngine = class {
     }
     this.socket = socket;
     socket.onopen = () => {
-      if (this.socket === socket && !this.stopped) socket.send(JSON.stringify({ type: "auth", token: this.token }));
+      if (this.socket === socket && !this.stopped) socket.send(JSON.stringify({ type: "auth", token: this.token, features }));
     };
     socket.onmessage = (event) => {
       if (this.socket !== socket || this.stopped) return;
@@ -432,6 +452,11 @@ var MiniEngine = class {
         this.connected = true;
         this.attempt = 0;
         if (!wasConnected) this.emit("status", "connected");
+        this.emit("snapshot", this.room);
+      } else if (message.type === "presence" || message.type === "version") {
+        if (!this.connected || !this.room) return;
+        if (message.type === "version" && typeof message.version !== "number") return;
+        this.room = message.type === "presence" ? withPresence(this.room, message) : { ...this.room, version: message.version };
         this.emit("snapshot", this.room);
       } else if (message.type === "ack") {
         const pending = this.pending.get(String(message.request_id));
@@ -794,17 +819,30 @@ function play(def, stored, env, step) {
   const changed = effects.length > 0 || !same(bare(stored), bare(next));
   return { stored: changed ? next : stored, effects, changed, rejection, faults };
 }
-function project(def, stored, env) {
+function project(def, stored, env, previous) {
+  const faults = [];
   const state = freeze(json(stored.state, "state"));
   const view = def.view;
   const ctx = { players: env.players, hostPlayerId: env.hostPlayerId, settings: env.settings, gameData: env.gameData, set: env.set, now: env.now };
-  const public_state = json(view.public(state, ctx), "public view");
+  let public_state;
+  try {
+    public_state = json(view.public(state, ctx), "public view");
+  } catch (error) {
+    faults.push(toError(error));
+    public_state = json(previous?.public_state ?? {}, "public_state");
+  }
   const player_states = {};
   for (const player of env.players) {
-    const own = view.player?.(state, player.id, ctx);
-    if (own !== void 0) player_states[player.id] = json(own, `view of ${player.id}`);
+    try {
+      const own = view.player?.(state, player.id, ctx);
+      if (own !== void 0) player_states[player.id] = json(own, `view of ${player.id}`);
+    } catch (error) {
+      faults.push(toError(error));
+      const kept = previous?.player_states?.[player.id];
+      if (kept !== void 0) player_states[player.id] = json(kept, `player_states.${player.id}`);
+    }
   }
-  return { public_state, host_state: stored, player_states };
+  return { layers: { public_state, host_state: stored, player_states }, faults };
 }
 var bytes = (update) => byteLength({ public: update.public_state, host: update.host_state ?? null, players: update.player_states ?? {} });
 function defineGame(definition) {
@@ -910,6 +948,17 @@ function runGame(client, definition, options = {}) {
       }
     }
   };
+  const viewFaults = /* @__PURE__ */ new Set();
+  const settle = ({ outcome, views }) => {
+    outcome.faults.forEach(report);
+    for (const fault of views) {
+      const key = `${fault.name}: ${fault.message}`;
+      if (!viewFaults.has(key)) {
+        viewFaults.add(key);
+        report(fault);
+      }
+    }
+  };
   async function step(input, asker = null) {
     const named = input.kind === "action" || input.kind === "command";
     const sent = /* @__PURE__ */ new Map();
@@ -932,9 +981,9 @@ function runGame(client, definition, options = {}) {
       const stored = decode(room.host_state);
       const setup = !stored;
       let outcome;
-      let update;
+      let env;
       try {
-        const env = {
+        env = {
           players: freeze(room.players.map((player) => ({ ...player }))),
           hostPlayerId: room.host_player_id ?? null,
           settings: freeze(json(room.settings, "settings")),
@@ -943,26 +992,34 @@ function runGame(client, definition, options = {}) {
           now: now()
         };
         outcome = play(def, stored, env, setup ? { kind: "setup", seed: seedOf(randomWords()) } : input);
-        outcome.faults.forEach(report);
-        if (outcome.changed) outcome.stored = { ...outcome.stored, token: randomToken() };
-        update = { expected_version: room.version, ...project(def, outcome.stored, env) };
-        if (bytes(update) > MAX_STATE_BYTES) throw new MiniEngineError(`De spelstand is groter dan 64 KiB (${bytes(update)} bytes).`, "state_too_large");
       } catch (error) {
         report(error);
         if (named) refuse(asker, new GameRejection("error", { action: input.name }));
         return;
       }
       if (setup && outcome.rejection) {
+        outcome.faults.forEach(report);
         tell(outcome.rejection);
         await client.lifecycle("finished").catch(report);
         return;
       }
       if (!outcome.changed) {
+        outcome.faults.forEach(report);
         if (outcome.rejection) refuse(asker, outcome.rejection);
         await runEffects();
         return arm(stored);
       }
-      sent.set(outcome.stored.token, outcome);
+      outcome.stored = { ...outcome.stored, token: randomToken() };
+      const { layers, faults: views } = project(def, outcome.stored, env, room);
+      const update = { expected_version: room.version, ...layers };
+      let attempt = { outcome, views };
+      if (bytes(update) > MAX_STATE_BYTES) {
+        settle(attempt);
+        report(new MiniEngineError(`De spelstand is groter dan 64 KiB (${bytes(update)} bytes).`, "state_too_large"));
+        if (named) refuse(asker, new GameRejection("error", { action: input.name }));
+        return;
+      }
+      sent.set(outcome.stored.token, attempt);
       try {
         await client.setState(update);
       } catch (error) {
@@ -970,14 +1027,17 @@ function runGame(client, definition, options = {}) {
         const fresh = RETRY.has(code) && await client.waitForSnapshot((next) => next !== room, { timeout: UNSURE.has(code) ? 15e3 : 5e3 }).then(() => true, () => false);
         const latest = decode(client.room?.host_state);
         const landed = latest && sent.get(latest.token);
-        if (landed) outcome = landed;
+        if (landed) attempt = landed;
         else if (fresh && ++tries <= 3) continue;
         else {
+          settle(attempt);
           report(error);
           if (named) refuse(asker, new GameRejection("failed", { action: input.name }));
           return arm(latest);
         }
       }
+      settle(attempt);
+      outcome = attempt.outcome;
       await runEffects();
       if (setup) {
         sent.clear();
@@ -1116,9 +1176,10 @@ function testGame(definition, options = {}) {
   const env = () => ({ players: freeze(players.map((player) => ({ ...player }))), hostPlayerId, settings, gameData, set, now });
   const published = () => {
     if (!stored) throw new Error("testGame: call start() first.");
-    const update = guarded(strict, () => project(def, stored, env()));
-    if (strict && bytes(update) > MAX_STATE_BYTES) throw new Error(`testGame: the published state is ${bytes(update)} bytes; the engine allows ${MAX_STATE_BYTES}.`);
-    return update;
+    const { layers, faults } = guarded(strict, () => project(def, stored, env()));
+    if (faults[0]) throw faults[0];
+    if (strict && bytes(layers) > MAX_STATE_BYTES) throw new Error(`testGame: the published state is ${bytes(layers)} bytes; the engine allows ${MAX_STATE_BYTES}.`);
+    return layers;
   };
   const run = (step) => {
     if (step.kind !== "setup" && status !== "running") {
@@ -1129,15 +1190,13 @@ function testGame(definition, options = {}) {
       status = "finished";
       throw outcome.faults[0] ?? outcome.rejection;
     }
-    if (outcome.changed) {
-      stored = outcome.stored;
-      published();
-    }
+    if (outcome.changed) stored = outcome.stored;
     for (const effect of outcome.effects) {
       if (effect.type === "finish") status = "finished";
       else awards.push({ player_id: effect.player_id, achievement_id: effect.achievement_id });
     }
     if (outcome.faults[0]) throw outcome.faults[0];
+    published();
     if (outcome.rejection) throw outcome.rejection;
     return stored.state;
   };

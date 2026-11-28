@@ -35,11 +35,14 @@ function createCard(seat) {
   reload.className = 'quiet';
   reload.type = 'button';
   reload.textContent = 'Herladen';
+  const leaks = document.createElement('div');
+  leaks.className = 'leaks';
+  leaks.hidden = true;
   const screen = document.createElement('div');
   screen.className = 'screen';
   header.append(dot, presence, title, port, open, reload);
-  card.append(header, screen);
-  const entry = { card, dot, presence, title, port, open, reload, screen, key: null, seat };
+  card.append(header, leaks, screen);
+  const entry = { card, dot, presence, title, port, open, reload, leaks, screen, key: null, seat, shown: '' };
   reload.addEventListener('click', () => load(entry));
   return entry;
 }
@@ -58,8 +61,36 @@ function load(entry) {
   frame.src = seatUrl(seat, reloads);
 }
 
+/** Marks a seat that sees something still secret, with the path it came by. */
+function showLeaks(entry, leaks) {
+  const shown = JSON.stringify(leaks);
+  if (shown === entry.shown) return;
+  entry.shown = shown;
+  entry.card.classList.toggle('leaking', leaks.length > 0);
+  entry.leaks.hidden = !leaks.length;
+  const title = document.createElement('p');
+  title.textContent = leaks.length === 1 ? 'Ziet iets wat nog geheim is' : `Ziet ${leaks.length} dingen die nog geheim zijn`;
+  const list = document.createElement('ul');
+  for (const leak of leaks.slice(0, 3)) {
+    const item = document.createElement('li');
+    const path = document.createElement('code');
+    path.textContent = `${leak.from} → ${leak.to}`;
+    const value = document.createElement('span');
+    value.textContent = JSON.stringify(leak.value);
+    item.append(path, ' ', value);
+    list.append(item);
+  }
+  if (leaks.length > 3) {
+    const more = document.createElement('li');
+    more.textContent = `en nog ${leaks.length - 3}; zie de terminal`;
+    list.append(more);
+  }
+  entry.leaks.replaceChildren(...(leaks.length ? [title, list] : []));
+}
+
 function update(entry, seat, reloadAll) {
   entry.seat = seat;
+  showLeaks(entry, seat.leaks ?? []);
   entry.title.textContent = seat.label;
   entry.port.textContent = `poort ${seat.port}`;
   entry.dot.classList.toggle('on', seat.connected);

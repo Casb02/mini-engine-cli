@@ -56,15 +56,17 @@ export default {
 
 | Part | Called | Notes |
 | --- | --- | --- |
-| `setup(ctx)` | When the room is `running` without state: after Start, and after "Nieuw spel" + Start. | Returns the first state. `ctx.reject` here ends the game (`lifecycle('finished')`) and tells the host page. |
+| `setup(ctx)` | When the room is `running` without state: after Start, and after "Nieuw spel" + Start. | Returns the first state. `ctx.reject` here ends the game at once (`lifecycle('finished')`) and tells the host page; a `setup` that throws (or returns nothing) does the same, and the bug goes to `onError`. |
 | `actions[name](state, data, ctx)` | A player's `client.action(name, data)`, or the host's own move (`game.act`). | `ctx.actor` is the seat. Seats not in the room are refused (`not_a_player`) before the rule runs; unknown names `unknown_action`. |
 | `commands[name](state, data, ctx)` | Host buttons (`game.command`). Players can never reach them. | `ctx.actor` is the host's seat or `null`. |
 | `on.timer(state, {id, data}, ctx)` | A timer from `ctx.timer` is due. | One timer per step, earliest first. |
 | `on.join` / `on.leave(state, ctx)` | A seat appeared (late join) or left while running. | `ctx.actor` is that seat. Runs before the next step, in the same write. |
 | `on.settings(state, ctx)` | `room.settings` changed while running. | |
 | `view.public(state, ctx)` | Every publish. | Becomes `public_state`. **Required**: `defineGame` refuses a definition without it, so nothing is public by accident. `public: state => state` makes all of it public. |
-| `view.player(state, playerId, ctx)` | Every publish, for each seat in `room.players`. | Becomes `player_states[playerId]`; `undefined` gives that seat nothing. Departed seats are never named, so `setState` never fails on them. |
+| `view.player(state, playerId, ctx)` | Every publish, for each seat in `room.players` (the host's own seat included). | Becomes `player_states[playerId]`; `undefined` gives that seat nothing. Departed seats are never named, so `setState` never fails on them. |
 | `gameData(raw, {set})` | Once on the host page, before the first step. | Checks data.json or the room's set (`api.gameData`); the result is `ctx.gameData`. Without it nothing is loaded. |
+
+**Views must handle every state**, also right after a seat left: `ctx.players` then no longer has that player, while the state may still name them (whose turn it is, who answered). Look players up with a fallback (`ctx.players.find(…)?.name ?? '…'`). A view that throws does not stop the game: its layer keeps what was published before (nothing new leaks), the state moves on, and `onError` hears it once. `testGame` computes every view after every step, so such a bug fails the unit test first.
 
 A rule gets a **draft**: a JSON copy of the state. Change it and return nothing, or return a new state. Either way the stored state only changes when the step is published, and a refusal (or a bug) leaves everything as it was. A rule that throws refuses the move as `error`; a hook that throws is rolled back; both reach `onError` once and the game goes on (the seat, settings or timer of that hook is settled anyway, so it does not run again). State, views, action data and timer data must be JSON: plain objects, arrays, strings, finite numbers, booleans, `null`. Keys are sorted on every step, so iteration order is the same before and after a reload.
 

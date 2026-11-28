@@ -17,10 +17,13 @@ if (client) {
   // On the host page this is the referee; on the other pages act() sends an action.
   const game = runGame(client, rules, { onError: showError });
   game.onReject(({ reason }) => showError(new Error(t.rejected[reason] ?? fill(t.rejectedOther, { reason }))));
-  // runGame tries a write again after these by itself; room.js already showed the client's error event, so clear it.
+  // runGame tries a write again after these by itself; room.js already showed the client's error event,
+  // so clear the notice, but only while it is still the one of that error.
   if (role === 'host') {
     client.on('error', error => {
-      if (['version_conflict', 'invalid_request'].includes(/** @type {{ code?: string }} */ (error).code ?? '')) $('error').textContent = '';
+      const code = /** @type {{ code?: string }} */ (error).code ?? '';
+      if (!['version_conflict', 'invalid_request'].includes(code)) return;
+      if ($('error').textContent === (t.errors[code] ?? error.message)) $('error').textContent = '';
     });
   }
 
