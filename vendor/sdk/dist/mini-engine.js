@@ -329,6 +329,8 @@ var CLOCK_BURST = 5;
 var CLOCK_WINDOW = 8;
 var CLOCK_INTERVAL = 3e4;
 var CLOCK_SLACK = 25;
+var CLOCK_JUMP = 1e3;
+var CLOCK_SLOW = 5e3;
 var monotonic = () => globalThis.performance?.now?.() ?? Date.now();
 var ServerClock = class {
   constructor(link) {
@@ -344,6 +346,10 @@ var ServerClock = class {
   serial = 0;
   outstanding;
   timer;
+  listening = false;
+  onVisible = () => {
+    if (globalThis.document?.visibilityState !== "hidden") this.again();
+  };
   base() {
     return this.origin + monotonic();
   }
@@ -361,6 +367,7 @@ var ServerClock = class {
   }
   now() {
     this.want();
+    this.watch();
     return this.best ? Math.round(this.base() + this.best.offset) : Date.now();
   }
   remaining(deadline) {
@@ -370,18 +377,54 @@ var ServerClock = class {
   want() {
     if (this.wanted) return;
     this.wanted = true;
+    this.listen();
     if (this.link.connected()) this.ping();
   }
   connected() {
     this.stop();
     this.samples = [];
     this.count = 0;
-    if (this.wanted) this.ping();
+    if (this.wanted) {
+      this.listen();
+      this.ping();
+    }
   }
   stop() {
     clearTimeout(this.timer);
     this.timer = void 0;
     this.outstanding = void 0;
+  }
+  /** The client closed: stop listening to the page as well. */
+  release() {
+    this.stop();
+    if (!this.listening) return;
+    this.listening = false;
+    globalThis.document?.removeEventListener?.("visibilitychange", this.onVisible);
+    globalThis.removeEventListener?.("pageshow", this.onVisible);
+  }
+  listen() {
+    if (this.listening || !globalThis.document?.addEventListener) return;
+    this.listening = true;
+    globalThis.document.addEventListener("visibilitychange", this.onVisible);
+    globalThis.addEventListener?.("pageshow", this.onVisible);
+  }
+  /** The page is back, or a clock jumped: measure again right away (never from inside `now()` itself), a full burst. */
+  again() {
+    this.watch();
+    this.count = 0;
+    this.later(1);
+  }
+  /** When the wall and monotonic clocks drifted apart since the best sample, follow the wall clock and start over. */
+  watch() {
+    const best = this.best;
+    if (!best) return;
+    const wall = Date.now();
+    const mono = monotonic();
+    const drift = wall - best.wall - (mono - best.mono);
+    if (Math.abs(drift) <= CLOCK_JUMP) return;
+    this.best = { ...best, offset: best.offset + drift, wall, mono };
+    this.samples = [];
+    if (this.wanted && this.link.connected()) this.again();
   }
   /** Handles the ack or error of one of its own pings; returns false for anything else. */
   receive(message) {
@@ -393,8 +436,14 @@ var ServerClock = class {
     if (message.type !== "ack") this.later(CLOCK_INTERVAL);
     else if (!Number.isFinite(ts) || ts <= 0) return true;
     else {
-      const rtt = Math.max(0, monotonic() - sent.mono);
-      const sample = { offset: ts - (this.origin + sent.mono + rtt / 2), rtt };
+      const mono = monotonic();
+      const rtt = Math.max(0, mono - sent.mono);
+      if (rtt > CLOCK_SLOW) {
+        this.later(1e3);
+        return true;
+      }
+      this.watch();
+      const sample = { offset: ts - (this.origin + sent.mono + rtt / 2), rtt, wall: Date.now(), mono };
       const best = this.best;
       if (best && this.samples.length && Math.abs(sample.offset - best.offset) > (sample.rtt + best.rtt) / 2 + CLOCK_SLACK) this.samples = [];
       this.samples.push(sample);
@@ -461,7 +510,7 @@ var MiniEngine = class {
   live;
   // True private fields: a game may put properties of its own on the client, such as `client.fired`.
   #sync;
-  /** `timer.fired` this page already passed on, as `id`␀`deadline`: the engine repeats one until it is confirmed. */
+  /** `timer.fired` this client already passed on, as `id`␀`deadline`: the engine repeats one until it is confirmed. */
   #fired = /* @__PURE__ */ new Set();
   options;
   listeners = /* @__PURE__ */ new Map();
@@ -612,7 +661,7 @@ var MiniEngine = class {
       this.retry = setTimeout(() => this.open(), delay + Math.random() * delay * 0.2);
     };
   }
-  /** At least once from the engine, at most once per page to the game; then confirmed, also a repeat. */
+  /** At least once from the engine, at most once per client to the game; then confirmed, also a repeat. */
   #timerFired(fired) {
     const key = `${fired.id}\0${fired.deadline}`;
     if (!this.#fired.has(key)) {
@@ -719,7 +768,7 @@ var MiniEngine = class {
     const error = new MiniEngineError("Verbinding gesloten.", "closed");
     this.rejectPending(error);
     this.live.clear();
-    this.#sync.stop();
+    this.#sync.release();
     for (const fail of [...this.waiters]) fail(error);
     const socket = this.socket;
     this.socket = void 0;

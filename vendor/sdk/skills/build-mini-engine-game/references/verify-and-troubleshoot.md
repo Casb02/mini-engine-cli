@@ -120,7 +120,7 @@ curl -s -H "Authorization: Bearer $DISPLAY_TOKEN" http://127.0.0.1:3170/api/v1/r
 | `timers.set` fails with `forbidden` | Called from a player or display page, or the room is a built-in server game. Only the host of a browser-host game sets timers. |
 | `timers.set` fails with `timer_limit` | 16 timers in the room and none ran out and was confirmed: clear the ones a phase no longer needs, or use one fixed id per kind of timer. |
 | `timers.set` fails with `invalid_request` on a short timer | Timers run 1 s to 7 days. For who pressed first, use realtime `ts`. |
-| The `timer` event fires twice for one question | After a reload the engine sends it again until it was confirmed; the SDK passes it on once per page. Make the step idempotent by phase (host-runtime-patterns §8). |
+| The `timer` event fires twice for one question | After a reload the engine sends it again until it was confirmed; the SDK passes it on once per client. Make the step idempotent by phase (host-runtime-patterns §8). |
 | A countdown differs between phones, or jumps once | Drawn with `Date.now()` instead of `client.clock`, or drawn before the clock's first measurement (a few ms after connecting; `client.clock.synced`). |
 | A timer closed the wrong question | The host did not check the timer's `data` against the state; an old timer with the same purpose ran out. Tag timers with the question or turn and check it (host-runtime-patterns §8). |
 | Time is up but the game does not move on after the host reloaded | The host only listens to the `timer` event, which came before the reload. Also act on a snapshot with `fired: true` (host-runtime-patterns §8). |

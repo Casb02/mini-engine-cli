@@ -81,7 +81,7 @@ export interface RoomTimer {
 /**
  * The `timer` event, host only: a timer ran out. It comes right after the snapshot in which the timer has `fired: true`; a host that
  * was away gets it after its first snapshot on return. The engine sends it until the SDK confirms it (the SDK does that by itself),
- * and the SDK passes each one on once per page. After a reload it can come again: make the step idempotent.
+ * and the SDK passes each one on once per client. After a reload it can come again: make the step idempotent.
  */
 export interface TimerFired {
     id: string;
@@ -90,7 +90,7 @@ export interface TimerFired {
 }
 /** Server time on this device, measured with pings (engine 0.10+). Measuring starts the first time you use `client.clock` or a snapshot carries a timer. */
 export interface Clock {
-    /** Server time in ms since the Unix epoch; `Date.now()` until the first measurement. Off by at most `rtt / 2`; a change of this device's clock does not move it. */
+    /** Server time in ms since the Unix epoch; `Date.now()` until the first measurement. Off by at most `rtt / 2`; a correction of this device's clock under a second does not move it. */
     now(): number;
     /** ms left until a server time such as a timer's `deadline`; never below 0. */
     remaining(deadline: number): number;
