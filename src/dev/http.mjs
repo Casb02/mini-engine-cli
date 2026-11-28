@@ -149,8 +149,10 @@ const PHONE_SEAT_ROUTES = new Set([
 ]);
 const JOIN_ROUTES = new Set(['GET /join', 'GET /__me/join.js', 'GET /__me/join/info', 'POST /__me/join', 'GET /__me/launcher.css', 'GET /__me/favicon.svg', 'GET /__me/fonts/:name']);
 const forbidden = () => new EngineError(403, 'forbidden', 'Dit kan alleen op de computer waarop me dev draait.');
+/** A disturbance of the chaos layer (src/dev/chaos.mjs), from the overview only; chaos.mjs checks on and ms itself. */
+const CHAOS = { kind: 'string', seat: 'string?', on: 'value?', ms: 'value?' };
 
-export function createApp({ engine, project, session, launcherPort, lanHosts = [], joinPort = () => null, phonePorts = () => new Set() }) {
+export function createApp({ engine, project, session, launcherPort, lanHosts = [], joinPort = () => null, phonePorts = () => new Set(), chaos = null }) {
   const sockets = new Set();
   const streams = new Set();
   const launcherOrigins = () => [`http://127.0.0.1:${launcherPort()}`, `http://localhost:${launcherPort()}`];
@@ -410,7 +412,27 @@ export function createApp({ engine, project, session, launcherPort, lanHosts = [
     ['GET', '/__me/events', (_, { req, res }) => ({ stream: () => openStream(req, res) })],
     ['POST', '/__me/room', async () => json(200, await session().newRoom())],
     ['POST', '/__me/players', async () => json(200, await session().addPlayer())],
+    [
+      'POST',
+      '/__me/rejoin',
+      async (_, { req }) => {
+        await session().rejoin((await readBody(req, { seat: 'string' })).seat);
+        return json(200, session().state());
+      },
+    ],
     ['GET', '/__me/qr.js', () => bytes(readFileSync(QR), 'text/javascript')],
+    ...(chaos
+      ? [
+          [
+            'POST',
+            '/__me/chaos',
+            async (_, { req }) => {
+              await chaos.command(await readBody(req, CHAOS));
+              return json(200, session().state());
+            },
+          ],
+        ]
+      : []),
   ].map(([method, pattern, handler]) => ({ method, pattern, ...compile(pattern), handler }));
 
   const joinRoutes = [
@@ -536,7 +558,9 @@ export function createApp({ engine, project, session, launcherPort, lanHosts = [
       const ws = acceptWebSocket(req, socket, head);
       sockets.add(ws);
       ws.on('close', () => sockets.delete(ws));
-      serveRoomSocket(ws, engine, roomCode(code));
+      const room = roomCode(code);
+      if (chaos) chaos.serve(ws, room, wrapped => serveRoomSocket(wrapped, engine, room));
+      else serveRoomSocket(ws, engine, room);
     } catch (error) {
       fail(error);
     }
