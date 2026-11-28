@@ -8,7 +8,7 @@ const HEARTBEAT = 15000;
 const SILENCE = 45000;
 const STATUSES = ['lobby', 'running', 'finished'];
 const U64_MAX = 18446744073709551615;
-const CHANGES = new Set(['action', 'set_state', 'lifecycle', 'settings', 'ready', 'configure']);
+const CHANGES = new Set(['action', 'set_state', 'lifecycle', 'settings', 'ready', 'configure', 'timer.set', 'timer.clear']);
 
 const COMMANDS = {
   auth: { token: 'string' },
@@ -20,6 +20,9 @@ const COMMANDS = {
   ready: { ready: 'bool', request_id: 'string?' },
   configure: { expected_version: 'u64', config: 'value', request_id: 'string?' },
   award: { player_id: 'string', achievement_id: 'string', request_id: 'string?' },
+  'timer.set': { id: 'string', ms: 'u64', data: 'value?', request_id: 'string?' },
+  'timer.clear': { id: 'string', request_id: 'string?' },
+  'timer.ack': { id: 'string', deadline: 'u64', request_id: 'string?' },
 };
 
 export function readField(source, name, kind) {
@@ -207,6 +210,12 @@ export function serveRoomSocket(ws, engine, code) {
         return engine.ready(code, token, command.ready);
       case 'configure':
         return engine.configurePatch(code, token, command.expected_version, command.config);
+      case 'timer.set':
+        return engine.setTimer(code, token, command.id, command.ms, command.data);
+      case 'timer.clear':
+        return engine.clearTimer(code, token, command.id);
+      case 'timer.ack':
+        return engine.ackTimer(code, token, command.id, command.deadline);
       default:
         return engine.award(code, token, command.player_id, command.achievement_id);
     }
@@ -279,7 +288,8 @@ export function serveRoomSocket(ws, engine, code) {
       return;
     }
     if (CHANGES.has(command.type) && !sendSnapshot()) return;
-    send({ type: 'ack', request_id: requestId });
+    // The ack of a ping carries the server time, for clocks to sync to.
+    send(command.type === 'ping' ? { type: 'ack', request_id: requestId, ts: Date.now() } : { type: 'ack', request_id: requestId });
   }
 
   ws.on('text', text => {

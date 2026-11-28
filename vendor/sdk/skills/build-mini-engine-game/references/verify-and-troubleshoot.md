@@ -116,6 +116,14 @@ curl -s -H "Authorization: Bearer $DISPLAY_TOKEN" http://127.0.0.1:3170/api/v1/r
 | `realtime.emit` returns `false`, or realtime handlers never fire | Not connected yet (wait for the first snapshot), a server older than 0.5, or the event targets someone else (`to`). The sender only gets its own event with `echo: true`. |
 | `throttled` events | The page sends more than 60 realtime messages per second, more than 64 keys, or the room's values exceed 256 KiB. Send less, or raise `realtime.setInterval`. |
 | `error` event `invalid_request` after a realtime call | Channel or key outside `A-Za-z0-9_.:-` (1–64), data over 2 KiB, or a bad `to`. |
+| `timers.set` fails with `invalid_request` "Ongeldig websocketbericht" | The engine or `me dev` is older than 0.10 and has no timers. |
+| `timers.set` fails with `forbidden` | Called from a player or display page, or the room is a built-in server game. Only the host of a browser-host game sets timers. |
+| `timers.set` fails with `timer_limit` | 16 timers in the room and none ran out and was confirmed: clear the ones a phase no longer needs, or use one fixed id per kind of timer. |
+| `timers.set` fails with `invalid_request` on a short timer | Timers run 1 s to 7 days. For who pressed first, use realtime `ts`. |
+| The `timer` event fires twice for one question | After a reload the engine sends it again until it was confirmed; the SDK passes it on once per page. Make the step idempotent by phase (host-runtime-patterns §8). |
+| A countdown differs between phones, or jumps once | Drawn with `Date.now()` instead of `client.clock`, or drawn before the clock's first measurement (a few ms after connecting; `client.clock.synced`). |
+| A timer closed the wrong question | The host did not check the timer's `data` against the state; an old timer with the same purpose ran out. Tag timers with the question or turn and check it (host-runtime-patterns §8). |
+| Time is up but the game does not move on after the host reloaded | The host only listens to the `timer` event, which came before the reload. Also act on a snapshot with `fired: true` (host-runtime-patterns §8). |
 | `award` fails with `not_eligible` | The player is a guest, the room was created without logging in, or another seat uses the host's own account. Expected; do not show it as an error. |
 | The host's own move fails with `forbidden` | The host page called `action()`. Apply the move in the host queue with `setState` (host-runtime-patterns §11). |
 | `Invalid runtime or unsupported host modes.` | `hostless` in `host_modes`, an empty list, a `default_host_mode` outside the list, `playing` on a server older than 0.5.1, or `tv` on one older than 0.5.2. |

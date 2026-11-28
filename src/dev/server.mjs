@@ -204,6 +204,7 @@ class DevSession {
 
   observe(type, code, extra) {
     if (type === 'award') this.log(`${extra.player} kreeg ${extra.title}`);
+    if (type === 'timer') this.log(extra.host ? `Timer ${extra.id} liep af.` : `Timer ${extra.id} liep af; de spelleider krijgt hem als hij terug is.`);
     if (code !== this.code) return;
     if (type === 'display-token' && this.display) {
       this.display.credential = { code, token: extra, role: 'display', player_id: null };

@@ -325,6 +325,117 @@ var RealtimeChannel = class {
     this.values = /* @__PURE__ */ new Map();
   }
 };
+var CLOCK_BURST = 5;
+var CLOCK_WINDOW = 8;
+var CLOCK_INTERVAL = 3e4;
+var CLOCK_SLACK = 25;
+var monotonic = () => globalThis.performance?.now?.() ?? Date.now();
+var ServerClock = class {
+  constructor(link) {
+    this.link = link;
+  }
+  link;
+  /** Wall time at monotonic zero, fixed when the client is made. */
+  origin = Date.now() - monotonic();
+  best = null;
+  wanted = false;
+  samples = [];
+  count = 0;
+  serial = 0;
+  outstanding;
+  timer;
+  base() {
+    return this.origin + monotonic();
+  }
+  // Reading the clock in any way starts the measurement.
+  get offset() {
+    this.want();
+    return this.best ? Math.round(this.base() + this.best.offset - Date.now()) || 0 : 0;
+  }
+  get rtt() {
+    this.want();
+    return this.best?.rtt ?? null;
+  }
+  get synced() {
+    return this.rtt !== null;
+  }
+  now() {
+    this.want();
+    return this.best ? Math.round(this.base() + this.best.offset) : Date.now();
+  }
+  remaining(deadline) {
+    return Math.max(0, deadline - this.now());
+  }
+  /** Start measuring now or at the next connection; nothing is sent before a game needs the clock. */
+  want() {
+    if (this.wanted) return;
+    this.wanted = true;
+    if (this.link.connected()) this.ping();
+  }
+  connected() {
+    this.stop();
+    this.samples = [];
+    this.count = 0;
+    if (this.wanted) this.ping();
+  }
+  stop() {
+    clearTimeout(this.timer);
+    this.timer = void 0;
+    this.outstanding = void 0;
+  }
+  /** Handles the ack or error of one of its own pings; returns false for anything else. */
+  receive(message) {
+    if (message.type !== "ack" && message.type !== "error" || typeof message.request_id !== "string" || !message.request_id.startsWith("clock-")) return false;
+    const sent = this.outstanding;
+    if (!sent || sent.id !== message.request_id) return true;
+    this.outstanding = void 0;
+    const ts = Number(message.ts);
+    if (message.type !== "ack") this.later(CLOCK_INTERVAL);
+    else if (!Number.isFinite(ts) || ts <= 0) return true;
+    else {
+      const rtt = Math.max(0, monotonic() - sent.mono);
+      const sample = { offset: ts - (this.origin + sent.mono + rtt / 2), rtt };
+      const best = this.best;
+      if (best && this.samples.length && Math.abs(sample.offset - best.offset) > (sample.rtt + best.rtt) / 2 + CLOCK_SLACK) this.samples = [];
+      this.samples.push(sample);
+      if (this.samples.length > CLOCK_WINDOW) this.samples.shift();
+      this.best = this.samples.reduce((a, b) => b.rtt < a.rtt ? b : a);
+      this.later(++this.count < CLOCK_BURST ? 0 : CLOCK_INTERVAL);
+    }
+    return true;
+  }
+  later(wait) {
+    clearTimeout(this.timer);
+    this.timer = wait ? setTimeout(() => this.ping(), wait) : void 0;
+    if (!wait) this.ping();
+  }
+  ping() {
+    if (this.outstanding || !this.link.connected()) return;
+    const id = `clock-${++this.serial}`;
+    const sent = { id, mono: monotonic() };
+    if (this.link.send({ type: "ping", request_id: id })) this.outstanding = sent;
+  }
+};
+var RoomTimers = class {
+  constructor(host) {
+    this.host = host;
+  }
+  host;
+  set(id, ms, data = null) {
+    if (!Number.isFinite(ms)) return Promise.reject(new MiniEngineError("ms must be a finite number.", "invalid_request"));
+    return this.host.request("timer.set", { id, ms: Math.round(ms), data });
+  }
+  clear(id) {
+    return this.host.request("timer.clear", { id });
+  }
+  get(id) {
+    return this.host.timer(id);
+  }
+  remaining(id) {
+    const timer = this.host.timer(id);
+    return timer ? this.host.clock.remaining(timer.deadline) : void 0;
+  }
+};
 function listen(map, name, fn) {
   if (!map.has(name)) map.set(name, /* @__PURE__ */ new Set());
   map.get(name).add(fn);
@@ -343,7 +454,15 @@ var MiniEngine = class {
   pending = /* @__PURE__ */ new Map();
   /** Ephemeral events and values for this room. */
   realtime;
+  /** Room timers: the host sets them, every role counts down to them (engine 0.10+). */
+  timers;
+  /** The server's clock on this device (engine 0.10+). Reading it starts the measurement: a few pings per connection, then one every 30 s. */
+  clock;
   live;
+  // True private fields: a game may put properties of its own on the client, such as `client.fired`.
+  #sync;
+  /** `timer.fired` this page already passed on, as `id`␀`deadline`: the engine repeats one until it is confirmed. */
+  #fired = /* @__PURE__ */ new Set();
   options;
   listeners = /* @__PURE__ */ new Map();
   waiters = /* @__PURE__ */ new Set();
@@ -362,6 +481,12 @@ var MiniEngine = class {
       self: () => this.connected && this.room ? { role: this.room.you.role, player_id: this.room.you.player_id ?? null } : null
     }, Math.max(0, options.realtime?.setInterval ?? 33));
     this.realtime = this.live;
+    this.#sync = new ServerClock({ send: (frame) => this.sendRealtime(frame), connected: () => this.connected && this.socket?.readyState === 1 });
+    this.clock = this.#sync;
+    this.timers = new RoomTimers({ request: (type, payload) => this.request(type, payload), timer: (id) => {
+      const timers = this.room?.timers;
+      return timers && Object.hasOwn(timers, id) ? timers[id] : void 0;
+    }, clock: this.#sync });
   }
   on(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, /* @__PURE__ */ new Set());
@@ -426,11 +551,15 @@ var MiniEngine = class {
         return;
       }
       if (!message || typeof message !== "object") return;
+      if (this.#sync.receive(message)) return;
+      if ((message.type === "ack" || message.type === "error") && typeof message.request_id === "string" && message.request_id.startsWith("timer-")) return;
       if (message.type === "snapshot" && message.room && typeof message.room === "object") {
         this.room = message.room;
         const wasConnected = this.connected;
         this.connected = true;
         this.attempt = 0;
+        if (!wasConnected) this.#sync.connected();
+        if (this.room.timers && Object.keys(this.room.timers).length) this.#sync.want();
         if (!wasConnected) this.emit("status", "connected");
         this.emit("snapshot", this.room);
       } else if (message.type === "ack") {
@@ -461,6 +590,7 @@ var MiniEngine = class {
           this.emit("closed", reason);
         }
       } else if (message.type === "action") this.emit("action", message);
+      else if (message.type === "timer.fired") this.#timerFired({ id: String(message.id), deadline: Number(message.deadline) || 0, data: message.data ?? null });
       else if (message.type === "rt.throttled") this.emit("throttled", { dropped: Number(message.dropped) || 0 });
       else if (message.type === "achievement" && message.achievement && typeof message.achievement === "object") {
         this.emit("achievement", { player_id: String(message.player_id), achievement: message.achievement });
@@ -473,6 +603,7 @@ var MiniEngine = class {
       this.socket = void 0;
       this.connected = false;
       this.live.drop();
+      this.#sync.stop();
       this.rejectPending(new MiniEngineError("Verbinding verbroken. Probeer opnieuw zodra je verbonden bent.", "disconnected"));
       if (this.stopped) return;
       this.emit("status", "reconnecting");
@@ -480,6 +611,19 @@ var MiniEngine = class {
       this.cooldown = 0;
       this.retry = setTimeout(() => this.open(), delay + Math.random() * delay * 0.2);
     };
+  }
+  /** At least once from the engine, at most once per page to the game; then confirmed, also a repeat. */
+  #timerFired(fired) {
+    const key = `${fired.id}\0${fired.deadline}`;
+    if (!this.#fired.has(key)) {
+      this.#fired.add(key);
+      if (this.#fired.size > 1024) {
+        const oldest = this.#fired.values().next().value;
+        if (oldest !== void 0) this.#fired.delete(oldest);
+      }
+      this.emit("timer", fired);
+    }
+    this.sendRealtime({ type: "timer.ack", id: fired.id, deadline: fired.deadline, request_id: `timer-${++this.serial}` });
   }
   rejectPending(error) {
     for (const pending of this.pending.values()) {
@@ -575,6 +719,7 @@ var MiniEngine = class {
     const error = new MiniEngineError("Verbinding gesloten.", "closed");
     this.rejectPending(error);
     this.live.clear();
+    this.#sync.stop();
     for (const fail of [...this.waiters]) fail(error);
     const socket = this.socket;
     this.socket = void 0;

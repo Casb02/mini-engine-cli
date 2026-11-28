@@ -6,6 +6,13 @@ import { charCount, hasControl, validateSetContent, validateSettings } from './s
 
 export const MAX_STATE_BYTES = 64 * 1024;
 export const AWARDS_PER_MINUTE = 30;
+/** Timers a room holds at once, fired ones included. */
+export const MAX_TIMERS = 16;
+/** One second: a timer is for "time is up"; who pressed first is realtime `ts`. */
+export const MIN_TIMER_MS = 1000;
+/** Seven days, for turns that take days. */
+export const MAX_TIMER_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_TIMER_DATA_BYTES = 256;
 const MAX_ROOMS = 500;
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const MODES = ['moderator', 'playing', 'tv', 'hostless'];
@@ -39,6 +46,14 @@ function identify(room, token) {
   if (!player) throw unauthorized();
   return { role: 'player', player_id: player.id, key };
 }
+
+function validTimerId(id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) throw bad('Gebruik een timer-id van 1–64 letters, cijfers, _, ., : of -.');
+}
+
+const firedMessage = (id, timer) => stringify({ type: 'timer.fired', id, deadline: timer.deadline, data: timer.data });
+/** Timers that ran out but did not reach the host yet, in the order they ran out. */
+const byDeadline = entries => entries.sort(([, a], [, b]) => a.deadline - b.deadline);
 
 function requireHost(identity) {
   if (identity.role !== 'host') throw forbidden();
@@ -86,6 +101,10 @@ function project(live, identity) {
     round_id: room.round_id,
     set: room.set,
   };
+  // Like the engine: a room without timers has no `timers` field at all.
+  if (room.timers.size) {
+    view.timers = Object.fromEntries([...room.timers].map(([id, timer]) => [id, { deadline: timer.deadline, data: timer.data, fired: timer.fired }]));
+  }
   if (identity.role === 'host') {
     view.host_state = room.host_state;
     view.player_states = room.player_states;
@@ -228,6 +247,8 @@ export class DevEngine {
       game_version: metadata.version,
       host_account_id: accountId ?? null,
       set: set ? set.set : null,
+      // A Map, so an id such as `__proto__` is a key like any other.
+      timers: new Map(),
     };
     this.rooms.set(code, {
       data,
@@ -338,6 +359,7 @@ export class DevEngine {
         room.host_state = null;
         room.player_states = {};
         room.round_id = randomUUID();
+        room.timers = new Map();
         for (const player of room.players) player.ready = player.id === room.host_player_id;
       }
     });
@@ -426,6 +448,7 @@ export class DevEngine {
   }
 
   close(reason) {
+    clearTimeout(this.timerHandle);
     for (const live of this.rooms.values()) {
       for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'closed', reason });
     }
@@ -443,6 +466,7 @@ export class DevEngine {
     live.connections.set(connection, { key: identity.key, peer });
     const values = live.realtime.subscribe(peer);
     this.changed(live);
+    if (identity.role === 'host') this.deliverFired(live);
     return { identity, connection, peer, realtime: live.realtime, values };
   }
 
@@ -537,6 +561,98 @@ export class DevEngine {
       achievement: { id: achievement.id, title: achievement.title, description: achievement.description },
       already_earned: !earned,
     };
+  }
+
+  /** The host of a browser-host room (re)arms timer `id`, `ms` from now in server time. Never changes the version. */
+  setTimer(input, token, id, ms, data = null) {
+    return this.changeTimers(input, token, timers => {
+      validTimerId(id);
+      if (!Number.isInteger(ms) || ms < MIN_TIMER_MS || ms > MAX_TIMER_MS) throw bad('Een timer loopt 1 seconde tot 7 dagen (1000 tot 604800000 ms).');
+      if (jsonBytes(data) > MAX_TIMER_DATA_BYTES) throw bad('Timerdata mag maximaal 256 bytes zijn.');
+      if (!timers.has(id) && timers.size >= MAX_TIMERS) {
+        // Only a timer the host confirmed makes room, the one that ran out first.
+        const oldest = byDeadline([...timers].filter(([, timer]) => timer.fired && timer.acked))[0];
+        if (!oldest) throw conflict('timer_limit', 'Een kamer heeft hoogstens 16 timers. Wis er eerst een.');
+        timers.delete(oldest[0]);
+      }
+      timers.set(id, { deadline: Date.now() + ms, data: data ?? null, fired: false, acked: false });
+      return true;
+    });
+  }
+
+  /** Removes timer `id`; an unknown id changes nothing and still succeeds. */
+  clearTimer(input, token, id) {
+    return this.changeTimers(input, token, timers => {
+      validTimerId(id);
+      return timers.delete(id);
+    });
+  }
+
+  /** The host confirms `timer.fired` for this deadline; the engine stops repeating it. Anything else changes nothing. */
+  ackTimer(input, token, id, deadline) {
+    const live = this.live(roomCode(input));
+    requireHost(identify(live.data, token));
+    validTimerId(id);
+    const timer = live.data.timers.get(id);
+    if (timer?.fired && !timer.acked && timer.deadline === deadline) {
+      timer.acked = true;
+      live.data.last_active = now();
+    }
+  }
+
+  changeTimers(input, token, change) {
+    const code = roomCode(input);
+    const live = this.live(code);
+    const identity = identify(live.data, token);
+    requireHost(identity);
+    if (live.data.runtime === 'server') throw new EngineError(403, 'forbidden', 'In dit spel houdt de server zelf de tijd bij.');
+    const draft = structuredClone(live.data);
+    if (!change(draft.timers)) return project(live, identity);
+    draft.last_active = now();
+    live.data = draft;
+    this.changed(live);
+    this.scheduleTimers();
+    return project(live, identity);
+  }
+
+  /** Sleeps until the earliest deadline of any room; `fireTimers` runs then. */
+  scheduleTimers() {
+    clearTimeout(this.timerHandle);
+    let next = Infinity;
+    for (const live of this.rooms.values()) {
+      for (const timer of live.data.timers.values()) if (!timer.fired) next = Math.min(next, timer.deadline);
+    }
+    this.timerHandle = next === Infinity ? undefined : setTimeout(() => this.fireTimers(), Math.max(0, next - Date.now()));
+    this.timerHandle?.unref?.();
+  }
+
+  /** Marks every due timer fired; the host gets `timer.fired` right after that snapshot, and at every connection until it confirms. */
+  fireTimers(at = Date.now()) {
+    for (const live of this.rooms.values()) {
+      const due = byDeadline([...live.data.timers].filter(([, timer]) => !timer.fired && timer.deadline <= at));
+      if (!due.length) continue;
+      const host = live.sessions.has(live.data.host_hash);
+      const draft = structuredClone(live.data);
+      const messages = [];
+      for (const [id] of due) {
+        const timer = draft.timers.get(id);
+        timer.fired = true;
+        messages.push(firedMessage(id, timer));
+        this.observe('timer', live.data.code, { id, host });
+      }
+      live.data = draft;
+      this.changed(live);
+      for (const text of messages) for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
+    }
+    this.scheduleTimers();
+  }
+
+  /** A host that connects gets every `timer.fired` it has not confirmed, after its first snapshot. */
+  deliverFired(live) {
+    for (const [id, timer] of byDeadline([...live.data.timers].filter(([, timer]) => timer.fired && !timer.acked))) {
+      const text = firedMessage(id, timer);
+      for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
+    }
   }
 
   gameData(input, token) {
