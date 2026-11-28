@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { gameFiles } from '../vendor/sdk/bin/templates.mjs';
 import { ApiClient, MiniEngine } from '../vendor/sdk/dist/mini-engine.js';
-import { DevEngine, MAX_TIMER_MS, MAX_TIMERS, MIN_TIMER_MS } from '../src/dev/engine.mjs';
+import { DevEngine, MAX_TIMER_DATA_BYTES, MAX_TIMER_MS, MAX_TIMERS, MIN_TIMER_MS } from '../src/dev/engine.mjs';
+import { jsonDepth, MAX_JSON_DEPTH } from '../src/dev/json.mjs';
 import { BIN, tempHome } from './helpers/run.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -33,6 +34,10 @@ function room() {
 const subscriber = () => ({ events: [], push(event) { this.events.push(event); } });
 const fired = sub => sub.events.filter(event => event.type === 'action').map(event => JSON.parse(event.text));
 const code = error => error.code;
+/** `depth` arrays in one another around a 1: `nested(2)` is `[[1]]`. */
+const nested = depth => Array.from({ length: depth }).reduce(inner => [inner], 1);
+const nestedObjects = depth => Array.from({ length: depth }).reduce(inner => ({ k: inner }), true);
+const tooDeep = what => error => code(error) === 'invalid_request' && error.message.includes('64 niveaus') && error.message.startsWith(what);
 
 describe('the dev engine keeps room timers like the engine', () => {
   test('a timer is in every snapshot, never changes the version and fires for the host until it confirms', () => {
@@ -119,6 +124,33 @@ describe('the dev engine keeps room timers like the engine', () => {
     engine.clearTimer(host.code, host.token, 'unknown');
     assert.deepEqual(sub.events, [], 'clearing nothing changes nothing');
     assert.equal(Object.hasOwn(engine.clearTimer(host.code, host.token, 't').timers, 't'), false);
+    engine.close('server_shutdown');
+  });
+
+  test('JSON the engine stores is at most 64 levels deep, like the engine', () => {
+    assert.equal(MAX_JSON_DEPTH, 64);
+    assert.deepEqual([jsonDepth(1), jsonDepth([]), jsonDepth({ a: [1] }), jsonDepth([[], [[{ a: [] }]], 1])], [0, 1, 2, 5]);
+    const { engine, host, player } = room();
+    const deepest = nested(MAX_JSON_DEPTH);
+    assert.equal(jsonDepth(deepest), MAX_JSON_DEPTH);
+    assert.ok(JSON.stringify(deepest).length <= MAX_TIMER_DATA_BYTES, 'the deepest timer data allowed fits the byte limit');
+    const id = player.player_id;
+    for (const [data, what] of [[nested(MAX_JSON_DEPTH + 1), 'Timerdata'], [nested(126), 'Timerdata']]) {
+      assert.throws(() => engine.setTimer(host.code, host.token, 't', 1000, data), tooDeep(what), String(jsonDepth(data)));
+    }
+    for (const [update, what] of [
+      [{ public_state: nested(MAX_JSON_DEPTH + 1), host_state: null, player_states: {} }, 'public_state'],
+      [{ public_state: {}, host_state: nestedObjects(MAX_JSON_DEPTH + 1), player_states: {} }, 'host_state'],
+      [{ public_state: {}, host_state: null, player_states: { [id]: nested(MAX_JSON_DEPTH + 1) } }, 'De state van een speler'],
+    ]) {
+      assert.throws(() => engine.setState(host.code, host.token, { expected_version: 0, ...update }), tooDeep(what), what);
+    }
+    assert.equal(engine.snapshot(host.code, host.token).version, 0, 'nothing changed');
+    assert.deepEqual(engine.setTimer(host.code, host.token, 't', 1000, deepest).timers.t.data, deepest);
+    const view = engine.setState(host.code, host.token, {
+      expected_version: 0, public_state: deepest, host_state: nestedObjects(MAX_JSON_DEPTH), player_states: { [id]: deepest },
+    });
+    assert.deepEqual([view.public_state, view.host_state, view.player_states[id]], [deepest, nestedObjects(MAX_JSON_DEPTH), deepest]);
     engine.close('server_shutdown');
   });
 
@@ -261,6 +293,19 @@ describe('me dev runs timers on its own clock', () => {
     const put = await fetch(`${dev.url}/api/v1/rooms/${credentials.code}/timers/vraag:1`, { method: 'PUT', headers: { authorization: `Bearer ${credentials.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ms: 30_000, data: { q: 1 } }) });
     assert.equal(put.status, 200);
     assert.deepEqual((await put.json()).timers['vraag:1'].data, { q: 1 });
+    for (const [data, status] of [[nested(MAX_JSON_DEPTH + 1), 400], [nested(126), 400], [nested(MAX_JSON_DEPTH), 200]]) {
+      const deep = await fetch(`${dev.url}/api/v1/rooms/${credentials.code}/timers/diep`, { method: 'PUT', headers: { authorization: `Bearer ${credentials.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ms: 30_000, data }) });
+      const body = await deep.json();
+      assert.equal(deep.status, status, `${jsonDepth(data)} levels: ${JSON.stringify(body).slice(0, 200)}`);
+      if (status === 400) assert.equal(body.error.code, 'invalid_request');
+    }
+    const ws = raw(credentials.code, credentials.token);
+    await ws.until(m => m.type === 'snapshot');
+    const from = ws.messages.length;
+    ws.send(JSON.stringify({ type: 'timer.set', id: 'diep', ms: 30_000, data: nested(126), request_id: 'deep' }));
+    const refused = (await ws.until(m => m.request_id === 'deep', from)).at(-1);
+    assert.deepEqual([refused.type, refused.error?.code], ['error', 'invalid_request'], 'over the socket too');
+    ws.close();
     const removed = await fetch(`${dev.url}/api/v1/rooms/${credentials.code}/timers/vraag:1`, { method: 'DELETE', headers: { authorization: `Bearer ${credentials.token}` } });
     assert.equal(removed.status, 200);
     assert.equal('vraag:1' in (await removed.json()).timers, false);
