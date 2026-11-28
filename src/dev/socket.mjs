@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { Delivery, parseFeatures, REFRESH } from './delivery.mjs';
 import { asEngineError, bad, EngineError, unauthorized } from './errors.mjs';
 import { isObject, parseJson, stringify } from './json.mjs';
 import { isRealtime, Limiter } from './realtime.mjs';
@@ -11,7 +12,7 @@ const U64_MAX = 18446744073709551615;
 const CHANGES = new Set(['action', 'set_state', 'lifecycle', 'settings', 'ready', 'configure']);
 
 const COMMANDS = {
-  auth: { token: 'string' },
+  auth: { token: 'string', features: 'strings?' },
   action: { name: 'string', data: 'value?', request_id: 'string?', action_id: 'string?' },
   set_state: { expected_version: 'u64', public_state: 'value', host_state: 'value?', player_states: 'object?', request_id: 'string?' },
   lifecycle: { status: 'status', request_id: 'string?' },
@@ -29,7 +30,7 @@ export function readField(source, name, kind) {
   const base = optional ? kind.slice(0, -1) : kind;
   if (!present) {
     if (!optional) throw new Error(`missing ${name}`);
-    return base === 'object' ? {} : null;
+    return base === 'object' ? {} : base === 'strings' ? [] : null;
   }
   const valid =
     base === 'string' ? typeof value === 'string' || (optional && value === null)
@@ -37,6 +38,7 @@ export function readField(source, name, kind) {
     : base === 'bool' ? typeof value === 'boolean'
     : base === 'status' ? STATUSES.includes(value)
     : base === 'object' ? isObject(value)
+    : base === 'strings' ? Array.isArray(value) && value.every(item => typeof item === 'string')
     : true;
   if (!valid) throw new Error(`invalid ${name}`);
   return value;
@@ -53,6 +55,8 @@ export function serveRoomSocket(ws, engine, code) {
   let state = 'auth';
   let token;
   let attachment;
+  // Set when the client named features at auth; without, a full snapshot for every change.
+  let delivery = null;
   let heartbeat;
   let seen = performance.now();
   let bucket = performance.now();
@@ -117,6 +121,42 @@ export function serveRoomSocket(ws, engine, code) {
     return true;
   }
 
+  function closeRevoked() {
+    const fallback = engine.canSnapshot(code, token) ? 'session_replaced' : 'session_revoked';
+    close(queuedCloseReason() ?? fallback);
+  }
+
+  /** Read the projection once and send what the client lacks. */
+  function refresh() {
+    const view = engine.view(code, attachment.identity, attachment.connection);
+    if (!view) {
+      closeRevoked();
+      return false;
+    }
+    const text = delivery.snapshot(view.room, view.seq);
+    if (text !== null) send(text);
+    return true;
+  }
+
+  /** One room event for a client that named features; the revocation check is the connection's own flag. */
+  function deliver(event) {
+    if (attachment.peer.revoked) {
+      closeRevoked();
+      return false;
+    }
+    if (event.type === 'action') {
+      if (attachment.identity.role === 'host') send(event.text);
+      return true;
+    }
+    if (event.type === 'presence') {
+      const step = delivery.presence(event.seq, event);
+      if (step === REFRESH) return refresh();
+      if (step !== null) send(step);
+      return true;
+    }
+    return delivery.changed(event.seq) ? refresh() : true;
+  }
+
   function drain() {
     draining = false;
     while (queue.length && state === 'open') {
@@ -124,6 +164,10 @@ export function serveRoomSocket(ws, engine, code) {
       if (event.type === 'closed') {
         close(event.reason);
         return;
+      }
+      if (delivery) {
+        if (!deliver(event)) return;
+        continue;
       }
       if (!engine.isCurrent(code, attachment.identity, attachment.connection)) {
         const fallback = engine.canSnapshot(code, token) ? 'session_replaced' : 'session_revoked';
@@ -168,6 +212,8 @@ export function serveRoomSocket(ws, engine, code) {
       return;
     }
     token = command.token;
+    const features = parseFeatures(command.features);
+    if (features) delivery = new Delivery(features);
     try {
       attachment = engine.attach(code, token, subscriber, text => {
         if (state === 'open') send(text);
@@ -177,7 +223,7 @@ export function serveRoomSocket(ws, engine, code) {
       return;
     }
     state = 'open';
-    if (!sendSnapshot()) return;
+    if (!(delivery ? refresh() : sendSnapshot())) return;
     send(attachment.values);
     heartbeat = setInterval(tick, HEARTBEAT);
     heartbeat.unref?.();
@@ -278,7 +324,7 @@ export function serveRoomSocket(ws, engine, code) {
       sendError(requestId, error);
       return;
     }
-    if (CHANGES.has(command.type) && !sendSnapshot()) return;
+    if (CHANGES.has(command.type) && !(delivery ? refresh() : sendSnapshot())) return;
     send({ type: 'ack', request_id: requestId });
   }
 
