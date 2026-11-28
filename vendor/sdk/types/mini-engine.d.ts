@@ -365,6 +365,24 @@ export interface Ack {
     /** Engine 0.10+, on the ack of a `ping` only: the server time it was sent, in ms since the Unix epoch. */
     ts?: number;
 }
+/**
+ * Mini Engine 0.10+, to a client that names `presence` at auth (the SDK does): only presence or readiness changed.
+ * It replaces `host_connected` and, for each listed player, `connected` and `ready` in your copy of the room; the SDK merges it and emits `snapshot`.
+ */
+export interface PresenceUpdate {
+    type: 'presence';
+    host_connected: boolean;
+    players: {
+        id: string;
+        connected: boolean;
+        ready: boolean;
+    }[];
+}
+/** Mini Engine 0.10+, to a client that names `dedupe` at auth (the SDK does): only `version` changed in your projection; the SDK merges it and emits `snapshot`. */
+export interface VersionUpdate {
+    type: 'version';
+    version: number;
+}
 /** Who sent a realtime event or value. The server stamps it; clients cannot set it. */
 export interface RealtimeFrom {
     role: Role;

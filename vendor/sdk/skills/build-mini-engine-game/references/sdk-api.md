@@ -41,7 +41,7 @@ const client = new MiniEngine(session).connect(); // after the null check
 | `clock.now()` / `clock.remaining(deadline)` | all | 0.10+. Server time on this device (ms since the epoch); `Date.now()` until measured. `clock.offset`, `clock.rtt` (error ≤ `rtt / 2`), `clock.synced`. Measuring starts on first use or when a snapshot carries a timer. Kept on the monotonic clock; a jump over a second between the device's clocks (sleep) follows the wall clock and measures again at once. |
 | `close()` | all | Stops reconnecting; call on `pagehide`, `resume()` on `pageshow` (scaffold does this). |
 
-Outstanding requests reject on disconnect or timeout (`request_timeout`, `disconnected`). The SDK **never replays** a command; after an uncertain failure, look at the next snapshot before acting again.
+Outstanding requests reject on disconnect or timeout (`request_timeout`, `disconnected`). The SDK **never replays** a command; after an uncertain failure, look at the latest snapshot (`client.room`) before acting again.
 
 ## Realtime (0.5+)
 
@@ -55,7 +55,9 @@ The server keeps the deadline, so every screen counts down to the same moment an
 
 `code`, `game_id`, `status` (`lobby`/`running`/`finished`), `version`, `round_id`, `max_players`, `host_connected`, `players[]` (`{id, name, connected, ready, account_id?}` — a moderator is not in this list, a host who plays along is; `account_id` is `null` for guests), `host_player_id` (0.5.1+: the creator's seat when they play along, otherwise `null`; every role receives it), `settings`, `config` (`{host_mode, display_enabled, allow_late_join}`), `runtime`, `set` (0.5+: `{id, kind, title}` of the player-made set the room plays with, or `null`), `public_state`, `timers` (0.10+, only when the room has timers: see above), `you` (`{role, player_id}`; `player_id` is `null` for a moderator and the display, and equals `host_player_id` for a host who plays along). Host only: `host_state`, `player_states`. Player: `private_state` (own entry of `player_states`, or `null`).
 
-Presence, joins, readiness and timers produce snapshots **without** a version bump: never drop a snapshot because its version is unchanged.
+Presence, joins, readiness and timers produce snapshots **without** a version bump: never drop a snapshot because its version is unchanged. Since Mini Engine 0.10 presence and readiness arrive as a small `presence` frame, and a change your role only sees as a new `version` (the host updated another player's private state) as a `version` frame; the SDK merges both into `client.room` and fires `snapshot` as usual. A snapshot identical to `client.room` is not sent at all, also not before the ack of your own command (a player action in a browser-host game, `ready(true)` when already ready): wait for a state with `waitForSnapshot(predicate)`, never for "the next snapshot".
+
+Treat `client.room` and the room a `snapshot` handler receives as read-only. After a small frame the SDK shares the unchanged parts (`public_state`, `private_state`, `settings`, `config`, `you`, unchanged `players` entries) with the previous room, so two events can hold the same objects and an in-place change leaks into the next room. Copy before you sort, reverse or splice: `[...room.players].sort(…)`, never `room.players.sort(…)`.
 
 ## HTTP helpers useful in games
 

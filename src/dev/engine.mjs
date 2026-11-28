@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { bad, conflict, EngineError, forbidden, gameNotFound, missing, unauthorized } from './errors.mjs';
+import { presenceEvent } from './delivery.mjs';
 import { isObject, jsonBytes, stringify } from './json.mjs';
+import { reportLeaks } from './leaks.mjs';
 import { createPeer, Realtime } from './realtime.mjs';
 import { charCount, hasControl, validateSetContent, validateSettings } from './schema.mjs';
 
@@ -136,15 +138,32 @@ export class DevEngine {
     return metadata;
   }
 
-  changed(live) {
-    const room = live.data;
+  /** Revoke connections whose credential no longer applies. */
+  revoke(live) {
     for (const [id, entry] of live.connections) {
-      if (live.sessions.get(entry.key) !== id || !identifies(room, entry.key)) {
+      if (live.sessions.get(entry.key) !== id || !identifies(live.data, entry.key)) {
         entry.peer.revoked = true;
         live.connections.delete(id);
       }
     }
-    for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'changed' });
+  }
+
+  /** Each event carries the room's sequence number, so a projection says which events it includes. */
+  changed(live) {
+    this.revoke(live);
+    live.seq += 1;
+    for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'changed', seq: live.seq });
+    this.observe('changed', live.data.code);
+  }
+
+  /** Only whether `identity` is connected or ready changed: announce just that, as the engine does. */
+  presenceChanged(live, identity) {
+    this.revoke(live);
+    live.seq += 1;
+    const room = live.data;
+    const seat = identity.player_id ? room.players.find(player => player.id === identity.player_id) : null;
+    const event = presenceEvent(live.seq, live.sessions.has(room.host_hash), seat ? [seat.id, live.sessions.has(seat.token_hash), seat.ready] : null);
+    for (const subscriber of [...live.subscribers]) subscriber.push(event);
     this.observe('changed', room.code);
   }
 
@@ -156,7 +175,8 @@ export class DevEngine {
     this.observe('closed', live.data.code);
   }
 
-  mutate(input, token, change) {
+  /** `presence`: the change touches only the caller's readiness, so the room hears a presence event. */
+  mutate(input, token, change, presence = false) {
     const code = roomCode(input);
     const live = this.live(code);
     const identity = identify(live.data, token);
@@ -164,7 +184,8 @@ export class DevEngine {
     change(draft, identity);
     draft.last_active = now();
     live.data = draft;
-    this.changed(live);
+    if (presence) this.presenceChanged(live, identity);
+    else this.changed(live);
     return project(live, identity);
   }
 
@@ -258,6 +279,7 @@ export class DevEngine {
       subscribers: new Set(),
       realtime: new Realtime(),
       awards: { started: Date.now(), count: 0 },
+      seq: 0,
     });
     this.observe('created', code);
     const credential = { code, token: host, role: 'host', player_id: playerId };
@@ -311,7 +333,7 @@ export class DevEngine {
   }
 
   setState(input, token, update) {
-    return this.mutate(input, token, (room, identity) => {
+    const view = this.mutate(input, token, (room, identity) => {
       requireHost(identity);
       checkVersion(room, update.expected_version);
       const size = jsonBytes({ public: update.public_state, host: update.host_state, players: update.player_states });
@@ -324,6 +346,8 @@ export class DevEngine {
       room.player_states = update.player_states;
       room.version += 1;
     });
+    reportLeaks(this.live(view.code), this.game, (type, extra) => this.observe(type, view.code, extra));
+    return view;
   }
 
   checkSettings(input, token, settings) {
@@ -372,7 +396,7 @@ export class DevEngine {
       const player = room.players.find(item => item.id === identity.player_id);
       if (!player) throw unauthorized();
       player.ready = ready;
-    });
+    }, true);
   }
 
   configurePatch(input, token, expectedVersion, patch) {
@@ -465,7 +489,8 @@ export class DevEngine {
     live.sessions.set(identity.key, connection);
     live.connections.set(connection, { key: identity.key, peer });
     const values = live.realtime.subscribe(peer);
-    this.changed(live);
+    this.presenceChanged(live, identity);
+    // After the presence change, so the host gets them after its first snapshot.
     if (identity.role === 'host') this.deliverFired(live);
     return { identity, connection, peer, realtime: live.realtime, values };
   }
@@ -479,6 +504,13 @@ export class DevEngine {
   isCurrent(input, identity, connection) {
     const live = this.rooms.get(input);
     return Boolean(live) && live.sessions.get(identity.key) === connection;
+  }
+
+  /** The projection for a connection that still applies with the sequence number it includes, or `null`. */
+  view(input, identity, connection) {
+    const live = this.rooms.get(input);
+    if (!live || live.sessions.get(identity.key) !== connection || !identifies(live.data, identity.key)) return null;
+    return { room: project(live, identity), seq: live.seq };
   }
 
   canSnapshot(input, token) {
@@ -497,7 +529,7 @@ export class DevEngine {
     live.subscribers.delete(subscriber);
     if (live.sessions.get(attachment.identity.key) === attachment.connection) {
       live.sessions.delete(attachment.identity.key);
-      this.changed(live);
+      this.presenceChanged(live, attachment.identity);
     }
   }
 

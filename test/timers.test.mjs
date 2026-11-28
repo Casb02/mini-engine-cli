@@ -174,6 +174,56 @@ describe('me dev runs timers on its own clock', () => {
     return client.connect();
   };
 
+  /** A raw socket that names the small frames, like the SDK does. */
+  const raw = (code, token) => {
+    const ws = new WebSocket(`${dev.url.replace(/^http/, 'ws')}/api/v1/rooms/${code}/ws`);
+    ws.messages = [];
+    ws.addEventListener('message', event => ws.messages.push(JSON.parse(event.data)));
+    ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'auth', token, features: ['presence', 'dedupe'] })));
+    ws.until = async (match, from = 0) => {
+      await until(() => ws.messages.slice(from).some(match), 'a matching message');
+      return ws.messages.slice(from, from + ws.messages.slice(from).findIndex(match) + 1);
+    };
+    return ws;
+  };
+
+  test('with presence and dedupe a timer still gives a full snapshot, and timer.fired and its ack come through', async () => {
+    const api = new ApiClient({ baseUrl: dev.url });
+    const credentials = await api.createRoom({ game_id: 'kloktest', config: { host_mode: 'moderator' } });
+    const seat = await api.joinRoom(credentials.code, 'Sander');
+    const host = raw(credentials.code, credentials.token);
+    const player = raw(credentials.code, seat.token);
+    const first = (await host.until(m => m.type === 'snapshot')).at(-1);
+    await player.until(m => m.type === 'snapshot');
+    let from = host.messages.length;
+    host.send(JSON.stringify({ type: 'timer.set', id: 'round', ms: 1000, data: { round: 1 }, request_id: 't' }));
+    let seen = await host.until(m => m.type === 'ack' && m.request_id === 't', from);
+    const snapshot = seen.find(m => m.type === 'snapshot' && m.room.timers?.round);
+    assert.ok(snapshot, `a full snapshot with the timer before the ack: ${JSON.stringify(seen)}`);
+    assert.equal(snapshot.room.version, first.room.version, 'no new version, still a snapshot');
+    assert.ok(seen.every(m => m.type !== 'version'));
+    const deadline = snapshot.room.timers.round.deadline;
+    await player.until(m => m.type === 'snapshot' && m.room.timers?.round?.deadline === deadline);
+    seen = await host.until(m => m.type === 'timer.fired', from);
+    assert.ok(seen.some(m => m.type === 'snapshot' && m.room.timers?.round?.fired === true), 'the snapshot with fired:true comes first');
+    await player.until(m => m.type === 'snapshot' && m.room.timers?.round?.fired === true);
+    host.close();
+    const again = raw(credentials.code, credentials.token);
+    seen = await again.until(m => m.type === 'timer.fired');
+    assert.equal(seen[0].type, 'snapshot', 'after its first snapshot');
+    from = again.messages.length;
+    again.send(JSON.stringify({ type: 'timer.ack', id: 'round', deadline, request_id: 'a' }));
+    assert.equal((await again.until(m => m.request_id === 'a', from)).at(-1).type, 'ack');
+    again.close();
+    const later = raw(credentials.code, credentials.token);
+    await later.until(m => m.type === 'rt.values');
+    later.send(JSON.stringify({ type: 'ping', request_id: 'p' }));
+    await later.until(m => m.request_id === 'p');
+    assert.ok(later.messages.every(m => m.type !== 'timer.fired'), 'confirmed');
+    later.close();
+    player.close();
+  });
+
   test('the host sets a timer, every seat counts down on the server clock, and the host hears it fire', async () => {
     const api = new ApiClient({ baseUrl: dev.url });
     const credentials = await api.createRoom({ game_id: 'kloktest', config: { host_mode: 'moderator' } });

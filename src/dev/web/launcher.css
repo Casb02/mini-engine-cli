@@ -195,6 +195,33 @@ h2,
 .quiet[hidden] {
   display: none;
 }
+.seat.leaking {
+  border-color: light-dark(#b23a2b, #f08a7c);
+  box-shadow: 0 0 0 1px light-dark(#b23a2b, #f08a7c);
+}
+.leaks {
+  padding: 10px 14px;
+  border-bottom: 1px solid light-dark(#b23a2b, #f08a7c);
+  background: light-dark(#f8ebe8, #2b1d1a);
+  color: light-dark(#b23a2b, #f08a7c);
+  font-size: 0.85rem;
+}
+.leaks p {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+.leaks ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.leaks li + li {
+  margin-top: 2px;
+}
+.leaks code {
+  font: 0.8rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
 .screen {
   height: min(74vh, 680px);
 }
@@ -240,6 +267,9 @@ h2,
   padding: 12px 24px;
   border-bottom: 1px solid light-dark(#d5dad4, rgba(238, 240, 236, 0.14));
   font-size: 0.95rem;
+}
+.phones[hidden] {
+  display: none;
 }
 .phones p {
   margin: 0;

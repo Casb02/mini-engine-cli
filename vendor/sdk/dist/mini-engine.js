@@ -163,6 +163,7 @@ var joinRoom = (code, name) => new ApiClient().joinRoom(code, name);
 
 // src/client.ts
 var transientReasons = /* @__PURE__ */ new Set(["host_lagged", "heartbeat_timeout", "rate_limit", "server_shutdown"]);
+var features = ["presence", "dedupe"];
 var actionSequence = 0;
 var senderOf = (from) => typeof from === "string" ? from : from.role === "player" ? String(from.player_id ?? "") : from.role;
 var fromOf = (value) => {
@@ -485,6 +486,25 @@ var RoomTimers = class {
     return timer ? this.host.clock.remaining(timer.deadline) : void 0;
   }
 };
+function withPresence(room, frame) {
+  const updates = /* @__PURE__ */ new Map();
+  for (const item of Array.isArray(frame.players) ? frame.players : []) {
+    if (item && typeof item === "object") updates.set(String(item.id), item);
+  }
+  return {
+    ...room,
+    host_connected: typeof frame.host_connected === "boolean" ? frame.host_connected : room.host_connected,
+    players: room.players.map((player) => {
+      const update = updates.get(player.id);
+      if (!update) return player;
+      return {
+        ...player,
+        connected: typeof update.connected === "boolean" ? update.connected : player.connected,
+        ready: typeof update.ready === "boolean" ? update.ready : player.ready
+      };
+    })
+  };
+}
 function listen(map, name, fn) {
   if (!map.has(name)) map.set(name, /* @__PURE__ */ new Set());
   map.get(name).add(fn);
@@ -589,7 +609,7 @@ var MiniEngine = class {
     }
     this.socket = socket;
     socket.onopen = () => {
-      if (this.socket === socket && !this.stopped) socket.send(JSON.stringify({ type: "auth", token: this.token }));
+      if (this.socket === socket && !this.stopped) socket.send(JSON.stringify({ type: "auth", token: this.token, features }));
     };
     socket.onmessage = (event) => {
       if (this.socket !== socket || this.stopped) return;
@@ -610,6 +630,11 @@ var MiniEngine = class {
         if (!wasConnected) this.#sync.connected();
         if (this.room.timers && Object.keys(this.room.timers).length) this.#sync.want();
         if (!wasConnected) this.emit("status", "connected");
+        this.emit("snapshot", this.room);
+      } else if (message.type === "presence" || message.type === "version") {
+        if (!this.connected || !this.room) return;
+        if (message.type === "version" && typeof message.version !== "number") return;
+        this.room = message.type === "presence" ? withPresence(this.room, message) : { ...this.room, version: message.version };
         this.emit("snapshot", this.room);
       } else if (message.type === "ack") {
         const pending = this.pending.get(String(message.request_id));
