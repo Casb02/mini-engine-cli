@@ -34,6 +34,17 @@ export function olderThan(version, major, minor) {
   return have < major || (have === major && sub < minor);
 }
 
+/** True when a page or script of the game uses the SDK's game rules (runGame, defineGame, testGame from SDK 0.8, which Mini Engine 0.10 serves). */
+export function usesGameRules(pack) {
+  return Object.entries(pack.encoded).some(([path, data]) => {
+    if (!/\.(?:m?js|html)$/.test(path)) return false;
+    const text = Buffer.from(data, 'base64').toString('utf8');
+    return text.includes('/sdk/mini-engine.js') && /\b(?:runGame|defineGame|testGame)\b/.test(text);
+  });
+}
+export const gameRulesWarning = (server, version) =>
+  `Let op: ${server} draait Mini Engine ${version}. Dit spel gebruikt runGame uit SDK 0.8, die de server pas vanaf Mini Engine 0.10 levert; op deze server laden de pagina’s van het spel niet.`;
+
 const privateUnsupported = (server, version, after = '') =>
   new CliError(`${server} draait Mini Engine ${version}. Privégames en uitnodigingen werken vanaf Mini Engine 0.9.${after}`, { code: 'unsupported' });
 
@@ -173,7 +184,7 @@ export const gameCommands = [
     options: { dir: { type: 'string' }, ...gameOptionFlags },
     optionHelp: [
       ['--dir MAP', 'Doelmap (standaard ./<slug>); moet nog niet bestaan'],
-      ['--template NAAM', 'stemmen (standaard), quiz, buzzer, beurten of leeg'],
+      ['--template NAAM', 'stemmen (standaard), quiz, buzzer, beurten, leeg of quiz-regels'],
       ['--title TITEL', 'Naam van het spel (standaard gemaakt van de slug)'],
       ['--players MIN-MAX', 'Aantal spelers, bijvoorbeeld 2-8 (standaard per sjabloon)'],
       ['--modes LIJST', 'playing (Iedereen doet mee), tv of allebei; de eerste is de standaard'],
@@ -255,6 +266,7 @@ export const gameCommands = [
       if (olderThan(engineVersion, 0, 8) && (pack.manifest.set_kinds ?? []).some(kind => hasImageFields(kind.schema))) {
         warnings.push(`Let op: ${server} draait Mini Engine ${engineVersion}. Afbeeldingen in sets (format "image") werken pas vanaf Mini Engine 0.8; deze server weigert dit schema.`);
       }
+      if (olderThan(engineVersion, 0, 10) && usesGameRules(pack)) warnings.push(gameRulesWarning(server, engineVersion));
       if (!ctx.json) warnings.forEach(warning => ctx.warn(warning));
       const body = { files: pack.encoded };
       if (ctx.flags.activate) body.activate = true;

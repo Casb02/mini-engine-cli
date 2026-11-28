@@ -4,10 +4,13 @@ import beurten from './templates/beurten/index.mjs';
 import buzzer from './templates/buzzer/index.mjs';
 import leeg from './templates/leeg/index.mjs';
 import quiz from './templates/quiz/index.mjs';
+import quizRegels from './templates/quiz-regels/index.mjs';
 import stemmen from './templates/stemmen/index.mjs';
 
 /** The bundled SDK declarations, copied into each game so editors type-check `/sdk/mini-engine.js` imports offline. */
 export const sdkDeclarations = readFileSync(new URL('../types/mini-engine.d.ts', import.meta.url), 'utf8');
+/** The SDK itself, for templates whose tests import testGame from types/mini-engine.js. Read only when needed. */
+export const sdkBundle = () => `// A copy of the Mini Engine SDK for tests/ only; the pages load /sdk/mini-engine.js from the server.\n${readFileSync(new URL('../dist/mini-engine.js', import.meta.url), 'utf8')}`;
 
 /** Editor and tsc configuration only; the engine never serves it. Inside an engine checkout the first path wins. */
 export const jsconfig = {
@@ -27,7 +30,7 @@ export const jsconfig = {
   exclude: ['assets/ui/qr.js'],
 };
 
-export const TEMPLATES = { stemmen, quiz, buzzer, beurten, leeg };
+export const TEMPLATES = { stemmen, quiz, buzzer, beurten, leeg, 'quiz-regels': quizRegels };
 export const LANGUAGES = ['nl', 'en'];
 export const LOOKS = ['mini-engine-ui', 'plain'];
 export const THEMES = ['kalk', 'nacht', 'vilt', 'studio'];
@@ -225,7 +228,7 @@ function readme(o, template) {
     ? [
         ['`manifest.json`', `Naam, spelers en instellingen${own.manifestExtra ?? ''}`],
         ['`assets/logic.js`', 'De spelregels, zonder scherm of netwerk'],
-        ['`assets/app.js`', 'Wat elke pagina toont, en de scheidsrechter op de hostpagina'],
+        ['`assets/app.js`', own.app ?? 'Wat elke pagina toont, en de scheidsrechter op de hostpagina'],
         ['`assets/room.js`', 'De vaste onderdelen: verbinding, kamercode, klaar zijn en starten'],
         ['`assets/texts.js`', 'Alle woorden van het spel'],
         ['`assets/style.css`', ui ? 'De eigen opmaak, bovenop MiniEngineUI in `assets/ui/`' : 'De opmaak'],
@@ -237,7 +240,7 @@ function readme(o, template) {
     : [
         ['`manifest.json`', `Name, players and settings${own.manifestExtra ?? ''}`],
         ['`assets/logic.js`', 'The rules, without screens or network'],
-        ['`assets/app.js`', 'What each page shows, and the referee on the host page'],
+        ['`assets/app.js`', own.app ?? 'What each page shows, and the referee on the host page'],
         ['`assets/room.js`', 'The fixed parts: connection, room code, ready and start'],
         ['`assets/texts.js`', 'Every word of the game'],
         ['`assets/style.css`', ui ? 'The game’s own styles, on top of MiniEngineUI in `assets/ui/`' : 'The styles'],
@@ -252,7 +255,7 @@ function readme(o, template) {
 
 ${own.about}
 
-Een spel voor Mini Engine 0.5.2 of nieuwer, gemaakt met het sjabloon \`${o.template}\`. De pagina van de host is de scheidsrechter: die controleert elke zet en publiceert de stand. Houd dat tabblad open tijdens het spelen.
+Een spel voor Mini Engine ${template.engine ?? '0.5.2'} of nieuwer, gemaakt met het sjabloon \`${o.template}\`. De pagina van de host is de scheidsrechter: die controleert elke zet en publiceert de stand. Houd dat tabblad open tijdens het spelen.
 
 ## Spelen op je eigen computer
 
@@ -281,14 +284,14 @@ Controleren:
 
 Met een dev key van wie de server beheert: \`me auth\`, dan \`me game upload\`. De eerste upload van een nieuwe game staat meteen live, voor iedereen op die server. Wil je hem eerst alleen zelf of met vrienden spelen, upload dan met \`me game upload --private\` en nodig ze uit met \`me game invite ${o.slug} <gebruikersnaam>\` (vanaf Mini Engine 0.9). Verhoog daarna \`version\` in \`manifest.json\` en upload met \`me game upload --activate\`.
 
-\`jsconfig.json\` en \`types/\` zijn alleen voor je editor. \`.meignore\` houdt ze buiten de upload, en \`tests/\` gaat nooit mee.
+\`jsconfig.json\` en \`types/\` zijn alleen voor je editor${template.sdkCopy ? ' en de tests' : ''}. \`.meignore\` houdt ze buiten de upload, en \`tests/\` gaat nooit mee.
 `;
   }
   return `# ${o.title}
 
 ${own.about}
 
-A game for Mini Engine 0.5.2 or later, made from the \`${o.template}\` template. The host page is the referee: it checks every move and publishes the state. Keep that tab open while you play.
+A game for Mini Engine ${template.engine ?? '0.5.2'} or later, made from the \`${o.template}\` template. The host page is the referee: it checks every move and publishes the state. Keep that tab open while you play.
 
 ## Play it on your own computer
 
@@ -317,7 +320,7 @@ Check it:
 
 With a dev key from whoever runs the server: \`me auth\`, then \`me game upload\`. The first upload of a new game is live at once, for everyone on that server. To play it on your own or with friends first, upload with \`me game upload --private\` and invite them with \`me game invite ${o.slug} <username>\` (Mini Engine 0.9+). After that, raise \`version\` in \`manifest.json\` and upload with \`me game upload --activate\`.
 
-\`jsconfig.json\` and \`types/\` are for your editor only. \`.meignore\` keeps them out of the upload, and \`tests/\` is never uploaded.
+\`jsconfig.json\` and \`types/\` are for your editor${template.sdkCopy ? ' and the tests' : ''} only. \`.meignore\` keeps them out of the upload, and \`tests/\` is never uploaded.
 `;
 }
 
@@ -351,9 +354,10 @@ ${template.css}`
     'types/mini-engine.d.ts': sdkDeclarations,
     'README.md': readme(o, template),
     '.meignore': o.language === 'nl'
-      ? '# Wat me game upload overslaat, naast verborgen bestanden, node_modules en tests/.\n# Alleen voor je editor:\njsconfig.json\ntypes/\n'
-      : '# What me game upload skips, besides hidden files, node_modules and tests/.\n# Only for your editor:\njsconfig.json\ntypes/\n',
+      ? `# Wat me game upload overslaat, naast verborgen bestanden, node_modules en tests/.\n# Alleen voor je editor${template.sdkCopy ? ' en de tests' : ''}:\njsconfig.json\ntypes/\n`
+      : `# What me game upload skips, besides hidden files, node_modules and tests/.\n# Only for your editor${template.sdkCopy ? ' and the tests' : ''}:\njsconfig.json\ntypes/\n`,
   };
+  if (template.sdkCopy) files['types/mini-engine.js'] = sdkBundle();
   const data = template.data?.(o);
   if (data) files['data.json'] = `${JSON.stringify(data, null, 2)}\n`;
   if (ui) for (const name of KIT_FILES) files[`assets/ui/${name}`] = readFileSync(new URL(name, KIT));
