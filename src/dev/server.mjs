@@ -8,6 +8,7 @@ import { CliError } from '../errors.mjs';
 import { DevEngine } from './engine.mjs';
 import { EngineError, notFound } from './errors.mjs';
 import { createApp } from './http.mjs';
+import { describeLeak, LEAK_FILE, loadLeakRules } from './leaks.mjs';
 import { mediaFolder, readMedia, setImageChecker } from './media.mjs';
 import { loadPackage } from './package.mjs';
 import { validateSetContent } from './schema.mjs';
@@ -47,8 +48,11 @@ export async function loadSet(path, metadata, id) {
 }
 
 class DevProject {
-  constructor(pkg, setFile, chosen, setId) {
+  constructor(pkg, setFile, chosen, setId, leakRules) {
     this.pkg = pkg;
+    this.leakRules = leakRules;
+    /** Goes up with every reload, also of .meleaks alone: the leaks found so far are then reported and marked again. */
+    this.leakVersion = 0;
     this.setFile = setFile;
     this.setId = setId;
     this.chosen = chosen;
@@ -60,7 +64,7 @@ class DevProject {
     const pkg = await loadPackage(dir);
     const setId = randomUUID();
     const chosen = setFile ? await loadSet(setFile, pkg.metadata, setId) : null;
-    return new DevProject(pkg, setFile, chosen, setId);
+    return new DevProject(pkg, setFile, chosen, setId, await loadLeakRules(dir));
   }
 
   get metadata() {
@@ -105,20 +109,32 @@ class DevProject {
       throw new CliError(`Het id in manifest.json is veranderd (${this.pkg.metadata.id} → ${pkg.metadata.id}). Start me dev opnieuw.`);
     }
     const chosen = this.setFile ? await loadSet(this.setFile, pkg.metadata, this.setId) : null;
+    const leakRules = await loadLeakRules(pkg.dir);
     this.pkg = pkg;
     this.chosen = chosen;
+    this.leakRules = leakRules;
     this.generation += 1;
+    this.leakVersion += 1;
+  }
+
+  /** Only .meleaks changed: the seats keep playing without a reload. */
+  async reloadLeakRules() {
+    this.leakRules = await loadLeakRules(this.pkg.dir);
+    this.leakVersion += 1;
   }
 }
 
 class DevSession {
-  constructor({ engine, project, allocate, release = async () => {}, log, notify }) {
+  constructor({ engine, project, allocate, release = async () => {}, log, warn = log, notify }) {
     this.engine = engine;
     this.project = project;
     this.allocate = allocate;
     this.release = release;
     this.log = log;
+    this.warn = warn;
     this.notify = notify;
+    this.leaks = [];
+    this.leakVersion = project.leakVersion;
     this.code = null;
     this.host = null;
     this.display = null;
@@ -156,6 +172,7 @@ class DevSession {
     const room = this.project.roomSet;
     const credential = this.engine.createRoom({ game_id: this.project.metadata.id, set_id: room?.id ?? null });
     this.code = credential.code;
+    this.leaks = [];
     this.host.credential = credential;
     if (this.display) {
       this.display.credential = credential.display_token ? { code: credential.code, token: credential.display_token, role: 'display', player_id: null } : null;
@@ -204,11 +221,23 @@ class DevSession {
 
   observe(type, code, extra) {
     if (type === 'award') this.log(`${extra.player} kreeg ${extra.title}`);
+    if (type === 'leak') this.warn(describeLeak(extra, code === this.code ? null : code));
+    if (type === 'leak-notice') this.warn(extra);
     if (code !== this.code) return;
+    if (type === 'leak') this.currentLeaks().push(extra);
     if (type === 'display-token' && this.display) {
       this.display.credential = { code, token: extra, role: 'display', player_id: null };
     }
     this.notify();
+  }
+
+  /** The leaks of this room in this round, since the last reload of the game or of .meleaks. */
+  currentLeaks() {
+    const round = this.engine.rooms.get(this.code)?.data.round_id;
+    if (this.leakVersion !== this.project.leakVersion) this.leaks = [];
+    this.leakVersion = this.project.leakVersion;
+    this.leaks = this.leaks.filter(leak => leak.round === round);
+    return this.leaks;
   }
 
   seat(id, role, label, port, credential, connected, error = null, remote = false) {
@@ -228,17 +257,29 @@ class DevSession {
   state() {
     const metadata = this.project.metadata;
     const presence = this.code ? this.engine.presence(this.code) : null;
-    const seats = [this.seat('host', 'host', 'Spelleider', this.host.port, presence ? this.host.credential : null, Boolean(presence?.host))];
+    // What a seat sees that is still secret: per leak the first secret that this seat sees. In a tv room the host's page is the shared screen.
+    const leaks = this.currentLeaks();
+    const leaked = (seat, sees) =>
+      Object.assign(seat, {
+        leaks: leaks.flatMap(({ from, to, items }) => {
+          const item = items.find(sees);
+          return item ? [{ from, to, value: item.value }] : [];
+        }),
+      });
+    const seats = [leaked(this.seat('host', 'host', 'Spelleider', this.host.port, presence ? this.host.credential : null, Boolean(presence?.host)), item => item.tv)];
     if (this.display) {
       const credential = presence ? this.display.credential : null;
-      seats.push(this.seat('display', 'display', 'Scherm', this.display.port, credential, Boolean(presence?.display), presence && !credential ? 'Deze kamer heeft geen scherm.' : null));
+      seats.push(leaked(this.seat('display', 'display', 'Scherm', this.display.port, credential, Boolean(presence?.display), presence && !credential ? 'Deze kamer heeft geen scherm.' : null), item => item.display));
     }
     this.players.forEach((player, index) => {
       const credential = presence ? player.credential : null;
       const id = credential?.player_id;
       const left = credential && presence && !(id in presence.players);
       seats.push(
-        this.seat(`player-${index + 1}`, 'player', player.name, player.port, left ? null : credential, Boolean(id && presence?.players[id]), left ? 'Deze speler zit niet meer in de kamer.' : player.error, Boolean(player.remote)),
+        leaked(
+          this.seat(`player-${index + 1}`, 'player', player.name, player.port, left ? null : credential, Boolean(id && presence?.players[id]), left ? 'Deze speler zit niet meer in de kamer.' : player.error, Boolean(player.remote)),
+          item => Boolean(id) && item.viewers.includes(id),
+        ),
       );
     });
     return {
@@ -355,7 +396,7 @@ export async function startDev({ dir, port = 3170, players = 2, setFile = null, 
     }
   }
 
-  session = new DevSession({ engine, project, allocate, release, log, notify });
+  session = new DevSession({ engine, project, allocate, release, log, warn, notify });
   const lanUrl = lan && lanHosts.length ? `http://${lanHosts[0]}:${joinPort}/join` : null;
   session.joinUrl = lanUrl;
   try {
@@ -372,7 +413,15 @@ export async function startDev({ dir, port = 3170, players = 2, setFile = null, 
     const files = [...changed].filter(Boolean).sort();
     changed.clear();
     const before = project.problem;
+    // Only .meleaks changed and the game is fine: read the rules again without reloading the seats.
+    const rulesOnly = !before && files.length > 0 && files.every(file => file === LEAK_FILE);
     try {
+      if (rulesOnly) {
+        await project.reloadLeakRules();
+        log(`${LEAK_FILE} opnieuw gelezen.`);
+        notify();
+        return;
+      }
       await project.reload();
       project.problem = null;
       const warnings = project.pkg.warnings.join('\n');
@@ -399,7 +448,7 @@ export async function startDev({ dir, port = 3170, players = 2, setFile = null, 
   try {
     watcher = watch(dir, { recursive: true }, (_, name) => {
       const file = name ? String(name).split(sep).join('/') : '';
-      if (file && file.split('/').some(part => part.startsWith('.') || part === 'node_modules')) return;
+      if (file && file !== LEAK_FILE && file.split('/').some(part => part.startsWith('.') || part === 'node_modules')) return;
       schedule(file);
     });
     watcher.on('error', () => {});

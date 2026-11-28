@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { bad, conflict, EngineError, forbidden, gameNotFound, missing, unauthorized } from './errors.mjs';
 import { isObject, jsonBytes, stringify } from './json.mjs';
+import { reportLeaks } from './leaks.mjs';
 import { createPeer, Realtime } from './realtime.mjs';
 import { charCount, hasControl, validateSetContent, validateSettings } from './schema.mjs';
 
@@ -290,7 +291,7 @@ export class DevEngine {
   }
 
   setState(input, token, update) {
-    return this.mutate(input, token, (room, identity) => {
+    const view = this.mutate(input, token, (room, identity) => {
       requireHost(identity);
       checkVersion(room, update.expected_version);
       const size = jsonBytes({ public: update.public_state, host: update.host_state, players: update.player_states });
@@ -303,6 +304,8 @@ export class DevEngine {
       room.player_states = update.player_states;
       room.version += 1;
     });
+    reportLeaks(this.live(view.code), this.game, (type, extra) => this.observe(type, view.code, extra));
+    return view;
   }
 
   checkSettings(input, token, settings) {
