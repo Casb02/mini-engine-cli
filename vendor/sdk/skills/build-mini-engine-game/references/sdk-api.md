@@ -39,6 +39,19 @@ const client = new MiniEngine(session).connect(); // after the null check
 
 Outstanding requests reject on disconnect or timeout (`request_timeout`, `disconnected`). The SDK **never replays** a command; after an uncertain failure, look at the latest snapshot (`client.room`) before acting again.
 
+## Rules as a definition: `defineGame`, `runGame`, `testGame` (SDK 0.8+, served by Mini Engine 0.10+)
+
+Pure rules in one object, the host loop from the SDK. Full guide: `references/define-game.md`; worked example: the `quiz-regels` template.
+
+| Export | Notes |
+| --- | --- |
+| `defineGame(def)` | Checks `{gameData?, setup, actions?, commands?, view, on?}` (`view.public` required) and returns it. `runGame` and `testGame` call it themselves, so `assets/logic.js` can export the plain object (typed `@type {GameDefinition<State, Settings, Data>}`) without importing the SDK. |
+| `runGame(client, def, {onError?, loadGameData?, now?})` | On the host page the referee: queue, rules, `setState` with `expected_version` (retried on `version_conflict`), `public_state`/`host_state`/`player_states` from `view`, timers, `award`/`finish` after the write (again after a reload while running), resume after reload. A write that landed after an unsure failure is recognised by its token and never repeated. Returns `{act(name, data), command(name, data), onReject(fn), state (a frozen copy), privateState(), stop()}` on every page. |
+| `testGame(def, {players?, hostPlayerId?, settings?, gameData?, set?, seed?, now?, strict?})` | The same steps without network: `start()`, `act(seat, name, data)`, `command(name, data)`, `advance(ms, {away?})`, `join`, `leave`, `changeSettings`, `view(seat \| null)`, `update()`; refusals throw a `GameRejection`. |
+| `GameRejection` | `{reason, action, details}`; from `ctx.reject(reason, details?)`. Players hear it on the realtime channel `me:reject`, sent by the host to that seat only. |
+
+A rule is `(state, data, ctx) => void | nextState` on a JSON draft. `ctx`: `actor`, `players`, `hostPlayerId`, `settings`, `gameData`, `set`, `now`, `random()`, `shuffle(list)`, `reject(reason, details?)`, `timer(id, ms, data?)`, `clearTimer(id)`, `award(playerId, achievementId)`, `finish()`. Never `Math.random()`, `Date.now()` or `new Date()` in rules, and never `try`/`catch` around `ctx.reject`. Rule and hook exceptions go to `onError`; the player hears `error`.
+
 ## Realtime (0.5+)
 
 Events and values are never stored, versioned or put in a snapshot, and they can be lost under load (a slow receiver skips them). They have no order relative to snapshots and acks: sort by `ts` when order matters. Names (`channel`, `key`): 1–64 of `A-Za-z0-9_.:-`; `data`/`value`: JSON ≤ 2 KiB. An invalid message gives an `error` event (`invalid_request`); the socket stays open. Per connection 60 realtime messages/s, bursts of 120, apart from the command budget; over it messages are dropped and `throttled` reports the count at most once per 5 s. Values: ≤ 64 keys per sender, ≤ 256 KiB per room. A player's values vanish when they leave; all values vanish when the room closes or the server restarts.
