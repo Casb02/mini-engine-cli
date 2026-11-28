@@ -163,6 +163,7 @@ var joinRoom = (code, name) => new ApiClient().joinRoom(code, name);
 
 // src/client.ts
 var transientReasons = /* @__PURE__ */ new Set(["host_lagged", "heartbeat_timeout", "rate_limit", "server_shutdown"]);
+var transientRefusals = /* @__PURE__ */ new Set(["auth_timeout", "internal_error"]);
 var features = ["presence", "dedupe"];
 var actionSequence = 0;
 var senderOf = (from) => typeof from === "string" ? from : from.role === "player" ? String(from.player_id ?? "") : from.role;
@@ -643,6 +644,8 @@ var MiniEngine = class {
           this.pending.delete(String(message.request_id));
           pending.resolve(message);
         }
+      } else if (message.type === "error" && !this.connected && !message.request_id && transientRefusals.has(String(message.error?.code))) {
+        socket.close();
       } else if (message.type === "error") {
         const body = message.error;
         const error = new MiniEngineError(body?.message || "Verzoek mislukt.", body?.code);

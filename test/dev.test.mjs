@@ -351,6 +351,48 @@ describe('me dev speaks the engine protocol', () => {
     await call(base, `/api/v1/rooms/${credentials.code}`, { method: 'DELETE', token: credentials.token });
     assert.equal((await hostSocket.next('closed')).reason, 'room_deleted');
   });
+
+  test('auth after five seconds is refused with auth_timeout and the SDK connects on its next socket; unauthorized stops it', async () => {
+    const credentials = await host().createRoom({ game_id: gameId });
+    const sockets = [];
+    // The events of the first socket wait six seconds, in order, as on a page whose main thread is busy when it opens.
+    class BusyPage extends WebSocket {
+      constructor(url) {
+        super(url);
+        sockets.push(this);
+        this.frames = [];
+        this.addEventListener('message', event => this.frames.push(JSON.parse(event.data)));
+        const until = Date.now() + (sockets.length === 1 ? 6000 : 0);
+        let queue = Promise.resolve();
+        for (const name of ['onopen', 'onmessage', 'onclose', 'onerror']) {
+          let handler = null;
+          Object.defineProperty(this, name, { get: () => handler, set: fn => (handler = fn) });
+          this.addEventListener(name.slice(2), event => {
+            queue = queue.then(() => sleep(until - Date.now())).then(() => handler?.call(this, event));
+          });
+        }
+      }
+    }
+    const client = new MiniEngine({ ...credentials, baseUrl: base, reconnectDelay: 100, WebSocket: BusyPage });
+    const errors = [];
+    client.on('error', error => errors.push(error.code));
+    clients.push(client);
+    await client.connect().waitForSnapshot(() => true, { timeout: 15000 });
+    assert.deepEqual(sockets[0].frames, [{ type: 'error', request_id: null, error: { code: 'auth_timeout', message: 'Authenticeer binnen vijf seconden.' } }]);
+    assert.equal(sockets.length, 2);
+    assert.deepEqual(errors, [], 'a refusal the next socket overcomes is no error for the game');
+
+    const stranger = new MiniEngine({ code: credentials.code, token: 'f'.repeat(64), baseUrl: base, reconnectDelay: 100 });
+    const statuses = [];
+    stranger.on('status', status => statuses.push(status));
+    stranger.on('error', error => errors.push(error.code));
+    clients.push(stranger);
+    stranger.connect();
+    await until(() => statuses.includes('disconnected'), 'the refusal');
+    await sleep(500);
+    assert.deepEqual(statuses, ['connecting', 'disconnected'], 'no second socket');
+    assert.deepEqual(errors, ['unauthorized']);
+  });
 });
 
 const PLAYING_GAME = process.env.ME_DEV_PARITY_PLAYING_GAME;

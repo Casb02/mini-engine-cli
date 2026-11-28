@@ -2,7 +2,7 @@
   "sdk": {
     "name": "@casb02/mini-engine-sdk",
     "version": "0.7.2",
-    "commit": "df8abe73c92128193fa48fada56c1731e82fe51d",
+    "commit": "be07da021da9fbe70f5c790b0c8917ee8d290d4c",
     "dirty": false
   },
   "files": {
@@ -35,7 +35,7 @@
     "sdk/bin/templates/stemmen/index.mjs": "8d5c4c1e8cded9112537a9b0f1ed104fe07c048e14ce3d81fe87dd6afdcca173",
     "sdk/bin/templates/stemmen/logic.js": "7fad6d99db38a4e2b5bfddc4fbba50e6d849ae6253edf48ebc47bc9492207efd",
     "sdk/bin/templates/stemmen/logic.test.mjs": "e2f9f3561b17c0752bb16230f87580ab95679949af0111154a52e13f52fef21d",
-    "sdk/dist/mini-engine.js": "953cf2aae60f1d17692ecaeedacb0c427642660469c13d28b4769d01fd1b837d",
+    "sdk/dist/mini-engine.js": "136dfeb353665d3a278637426a1656504e2f2f815985b9946e88dd592ded6c90",
     "sdk/skills/build-mini-engine-game/SKILL.md": "ec1f6a32885534d6518185c8ec2757e5f2d8db3b58c96cf70e4de6dd0e6f5c76",
     "sdk/skills/build-mini-engine-game/references/define-game.md": "854284b94b77af32b24d91f4fbfab565f5cd95a4605d5f7a7168ee2edf1a764c",
     "sdk/skills/build-mini-engine-game/references/host-runtime-patterns.md": "7182608e422e49523b8cbffa33d298b6e07657338b2305fe3b739caed196163c",
