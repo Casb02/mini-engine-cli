@@ -599,11 +599,632 @@ function loadSession(code, role, storage = globalThis.sessionStorage) {
 function removeSession(code, role, storage = globalThis.sessionStorage) {
   storage.removeItem(sessionKey(code, role));
 }
+
+// src/game.ts
+var GameRejection = class extends Error {
+  reason;
+  action;
+  details;
+  constructor(reason, { action = "", details = null } = {}) {
+    super(`${action ? `${action}: ` : ""}${reason}`);
+    this.name = "GameRejection";
+    this.reason = reason;
+    this.action = action;
+    this.details = details;
+  }
+};
+var MAX_STATE_BYTES = 65536;
+var MAX_REALTIME_BYTES = 2048;
+var HOOKS = ["join", "leave", "settings", "timer"];
+var NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+var REJECTED = "me:reject";
+var checked = /* @__PURE__ */ new WeakSet();
+var isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var toError = (error) => error instanceof Error ? error : new Error(String(error));
+var byteLength = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
+function json(value, path, depth = 0) {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (depth > 64) throw new TypeError(`${path} is nested more than 64 levels deep.`);
+  if (Array.isArray(value)) return value.map((item, index) => {
+    if (item === void 0) throw new TypeError(`${path}[${index}] is undefined; use null.`);
+    return json(item, `${path}[${index}]`, depth + 1);
+  });
+  if (isObject(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    return Object.fromEntries(Object.keys(value).sort().filter((key) => value[key] !== void 0).map((key) => [key, json(value[key], `${path}.${key}`, depth + 1)]));
+  }
+  const kind = typeof value === "object" ? value.constructor?.name ?? "object" : String(value);
+  throw new TypeError(`${path} is ${kind}: state holds only plain objects, arrays, strings, finite numbers, booleans and null.`);
+}
+function same(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => same(item, b[index]));
+  if (!isObject(a) || !isObject(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]));
+}
+function freeze(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const item of Object.values(value)) freeze(item);
+  }
+  return value;
+}
+var dataOf = (value) => isObject(value) ? json(value, "data") : {};
+function draw(rng) {
+  const [a = 0, b = 0, c = 0, d = 0] = rng;
+  const t = (a + b | 0) + d | 0;
+  rng[0] = (b ^ b >>> 9) >>> 0;
+  rng[1] = c + (c << 3) >>> 0;
+  rng[2] = ((c << 21 | c >>> 11) + t | 0) >>> 0;
+  rng[3] = d + 1 >>> 0;
+  return (t >>> 0) / 4294967296;
+}
+function seedOf(seed) {
+  let rng;
+  if (Array.isArray(seed)) rng = seed.map((word) => word >>> 0);
+  else {
+    const text = String(seed);
+    let [h1, h2, h3, h4] = [1779033703, 3144134277, 1013904242, 2773480762];
+    for (let i = 0; i < text.length; i++) {
+      const k = text.charCodeAt(i);
+      h1 = h2 ^ Math.imul(h1 ^ k, 597399067);
+      h2 = h3 ^ Math.imul(h2 ^ k, 2869860233);
+      h3 = h4 ^ Math.imul(h3 ^ k, 951274213);
+      h4 = h1 ^ Math.imul(h4 ^ k, 2716044179);
+    }
+    rng = [h1, h2, h3, h4].map((word) => word >>> 0);
+  }
+  for (let i = 0; i < 15; i++) draw(rng);
+  return rng;
+}
+function randomWords() {
+  const words = new Uint32Array(4);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(words);
+  else for (let i = 0; i < 4; i++) words[i] = Math.floor(Math.random() * 4294967296);
+  return [...words];
+}
+var randomToken = () => randomWords().map((word) => word.toString(36)).join("");
+function decode(value) {
+  if (!isObject(value) || value.me !== 1 || !Array.isArray(value.rng) || value.rng.length !== 4 || typeof value.seq !== "number") return null;
+  if (!Array.isArray(value.seats) || !isObject(value.timers)) return null;
+  const stored = value;
+  return { ...stored, token: typeof stored.token === "string" ? stored.token : "", effects: Array.isArray(stored.effects) ? stored.effects : [] };
+}
+function context(env, work, action, actor) {
+  return Object.freeze({
+    players: env.players,
+    hostPlayerId: env.hostPlayerId,
+    settings: env.settings,
+    gameData: env.gameData,
+    set: env.set,
+    now: env.now,
+    actor,
+    random: () => draw(work.rng),
+    shuffle(items) {
+      const list = [...items];
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(draw(work.rng) * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      return list;
+    },
+    reject(reason, details = null) {
+      throw new GameRejection(String(reason), { action, details: json(details, "details") });
+    },
+    timer(id, ms, data = null) {
+      if (typeof id !== "string" || !NAME.test(id)) throw new TypeError(`ctx.timer: id "${id}" must be 1\u201364 of A\u2013Z a\u2013z 0\u20139 _ . -`);
+      if (typeof ms !== "number" || !Number.isFinite(ms)) throw new TypeError(`ctx.timer: ${id} needs a number of ms.`);
+      const at = env.now + Math.max(0, Math.round(ms));
+      work.timers[id] = { at, data: json(data, `timer ${id}`) };
+      return at;
+    },
+    clearTimer(id) {
+      delete work.timers[id];
+    },
+    award(playerId, achievementId) {
+      work.effects.push({ type: "award", player_id: String(playerId), achievement_id: String(achievementId) });
+    },
+    finish() {
+      if (!work.effects.some((effect) => effect.type === "finish")) work.effects.push({ type: "finish" });
+    }
+  });
+}
+function apply(env, work, action, actor, call2) {
+  const saved = { rng: [...work.rng], timers: { ...work.timers }, effects: work.effects.length };
+  try {
+    const draft = json(work.state, "state");
+    const result = call2(draft, context(env, work, action, actor));
+    work.state = json(result === void 0 ? draft : result, "state");
+    return { rejection: null, fault: null };
+  } catch (error) {
+    Object.assign(work, { rng: saved.rng, timers: saved.timers, effects: work.effects.slice(0, saved.effects) });
+    return error instanceof GameRejection ? { rejection: error, fault: null } : { rejection: null, fault: toError(error) };
+  }
+}
+function play(def, stored, env, step) {
+  const seats = env.players.map((player) => player.id);
+  const faults = [];
+  if (step.kind === "setup") {
+    const work2 = { state: null, rng: [...step.seed], timers: {}, effects: [] };
+    const result = apply(env, work2, "setup", null, (_draft, ctx) => {
+      const first = def.setup(ctx);
+      if (first === void 0) throw new TypeError("setup(ctx) returned nothing; return the first state.");
+      return first;
+    });
+    if (result.fault) faults.push(result.fault);
+    const failed = result.rejection ?? (result.fault ? new GameRejection("error", { action: "setup" }) : null);
+    const effects2 = failed ? [] : work2.effects.map((effect, index) => ({ ...effect, id: `1.${index}` }));
+    const next2 = { me: 1, state: work2.state, rng: work2.rng, seq: 1, token: "", seats, settings: json(env.settings, "settings"), timers: work2.timers, effects: effects2 };
+    return { stored: next2, effects: effects2, changed: !failed, rejection: failed, faults };
+  }
+  if (!stored) throw new Error("This room has no game state yet.");
+  const work = { state: stored.state, rng: [...stored.rng], timers: { ...stored.timers }, effects: [] };
+  const on = def.on ?? {};
+  const hook = (action, actor, call2) => {
+    const { fault } = apply(env, work, action, actor, call2);
+    if (fault) faults.push(fault);
+  };
+  for (const id of stored.seats) if (!seats.includes(id) && on.leave) hook("leave", id, (draft, ctx) => on.leave(draft, ctx));
+  for (const id of seats) if (!stored.seats.includes(id) && on.join) hook("join", id, (draft, ctx) => on.join(draft, ctx));
+  if (!same(stored.settings, env.settings) && on.settings) hook("settings", null, (draft, ctx) => on.settings(draft, ctx));
+  let rejection = null;
+  if (step.kind === "action" || step.kind === "command") {
+    const rules = (step.kind === "action" ? def.actions : def.commands) ?? {};
+    const rule = Object.hasOwn(rules, step.name) && typeof rules[step.name] === "function" ? rules[step.name] : null;
+    if (!rule) rejection = new GameRejection("unknown_action", { action: step.name });
+    else if (step.kind === "action" && !seats.includes(step.actor ?? "")) rejection = new GameRejection("not_a_player", { action: step.name });
+    else {
+      const result = apply(env, work, step.name, step.actor, (draft, ctx) => rule(draft, step.data, ctx));
+      if (result.fault) faults.push(result.fault);
+      rejection = result.rejection ?? (result.fault ? new GameRejection("error", { action: step.name }) : null);
+    }
+  } else if (step.kind === "timer") {
+    const due = Object.entries(work.timers).filter(([, timer]) => timer.at <= env.now).sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1))[0];
+    if (due) {
+      const [id, timer] = due;
+      delete work.timers[id];
+      if (on.timer) hook(id, null, (draft, ctx) => on.timer(draft, { id, data: timer.data }, ctx));
+    }
+  }
+  const seq = stored.seq + 1;
+  const effects = work.effects.map((effect, index) => ({ ...effect, id: `${seq}.${index}` }));
+  const next = { me: 1, state: work.state, rng: work.rng, seq, token: "", seats, settings: json(env.settings, "settings"), timers: work.timers, effects: effects.length ? effects : stored.effects };
+  const bare = (value) => ({ ...value, seq: 0, token: "" });
+  const changed = effects.length > 0 || !same(bare(stored), bare(next));
+  return { stored: changed ? next : stored, effects, changed, rejection, faults };
+}
+function project(def, stored, env) {
+  const state = freeze(json(stored.state, "state"));
+  const view = def.view;
+  const ctx = { players: env.players, hostPlayerId: env.hostPlayerId, settings: env.settings, gameData: env.gameData, set: env.set, now: env.now };
+  const public_state = json(view.public(state, ctx), "public view");
+  const player_states = {};
+  for (const player of env.players) {
+    const own = view.player?.(state, player.id, ctx);
+    if (own !== void 0) player_states[player.id] = json(own, `view of ${player.id}`);
+  }
+  return { public_state, host_state: stored, player_states };
+}
+var bytes = (update) => byteLength({ public: update.public_state, host: update.host_state ?? null, players: update.player_states ?? {} });
+function defineGame(definition) {
+  if (!isObject(definition)) throw new TypeError("defineGame needs an object: { setup, actions, view }.");
+  if (checked.has(definition)) return definition;
+  const fail = (message) => {
+    throw new TypeError(`defineGame: ${message}`);
+  };
+  const known = ["gameData", "setup", "actions", "commands", "view", "on"];
+  for (const key of Object.keys(definition)) if (!known.includes(key)) fail(`unknown field "${key}"; use ${known.join(", ")}.`);
+  if (typeof definition.setup !== "function") fail("setup(ctx) is missing; it returns the first state.");
+  if (typeof definition.view?.public !== "function") fail("view.public(state) is missing; it decides what everyone sees. Write public: state => state to make all of it public.");
+  if (definition.gameData !== void 0 && typeof definition.gameData !== "function") fail("gameData must be a function (raw) => data.");
+  const group = (name, value, names) => {
+    if (value === void 0) return;
+    if (!isObject(value)) fail(`${name} must be an object of functions.`);
+    for (const [key, rule] of Object.entries(value)) {
+      if (names ? !names.includes(key) : !NAME.test(key)) fail(`${name}.${key}: ${names ? `use ${names.join(", ")}` : "names are 1\u201364 of A\u2013Z a\u2013z 0\u20139 _ . -"}.`);
+      if (typeof rule !== "function") fail(`${name}.${key} must be a function.`);
+    }
+  };
+  group("actions", definition.actions, null);
+  group("commands", definition.commands, null);
+  group("view", definition.view, ["public", "player"]);
+  group("on", definition.on, HOOKS);
+  checked.add(definition);
+  return definition;
+}
+var UNSURE = /* @__PURE__ */ new Set(["disconnected", "not_connected", "request_timeout", "closed"]);
+var RETRY = /* @__PURE__ */ new Set(["version_conflict", "invalid_request", ...UNSURE]);
+var QUIET_AWARDS = /* @__PURE__ */ new Set(["not_eligible", "rate_limit"]);
+var codeOf = (error) => String(error?.code ?? "");
+function runGame(client, definition, options = {}) {
+  const def = defineGame(definition);
+  const now = options.now ?? (() => Date.now());
+  const report = (error) => (options.onError ?? ((e) => console.error(e)))(toError(error));
+  const listeners = /* @__PURE__ */ new Set();
+  const tell = (rejection) => {
+    for (const fn of [...listeners]) {
+      try {
+        fn(rejection);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
+  const send = (playerId, rejection) => {
+    const reason = rejection.reason.slice(0, 64);
+    let payload = { action: rejection.action.slice(0, 64), reason, details: rejection.details };
+    if (byteLength(payload) > MAX_REALTIME_BYTES) payload = { ...payload, details: null };
+    client.realtime.emit(REJECTED, payload, { to: [playerId] });
+  };
+  const refuse = (asker, rejection) => {
+    if (asker === "page") tell(rejection);
+    else if (asker) send(asker.player, rejection);
+  };
+  let queue = Promise.resolve();
+  const enqueue = (task) => {
+    const run = queue.then(task);
+    queue = run.catch(report);
+    return run;
+  };
+  let loaded = null;
+  const gameData = () => {
+    if (!def.gameData) return Promise.resolve(null);
+    loaded ??= Promise.resolve().then(() => options.loadGameData?.() ?? new ApiClient().gameData(client.code, client.token)).then((raw) => def.gameData(raw, { set: client.room?.set ? { ...client.room.set } : null })).catch((error) => {
+      loaded = null;
+      throw error;
+    });
+    return loaded;
+  };
+  let timer;
+  let syncing = false;
+  let stopped = false;
+  const isHost = () => client.room?.you.role === "host";
+  const arm = (stored) => {
+    clearTimeout(timer);
+    timer = void 0;
+    const due = stored ? Math.min(...Object.values(stored.timers).map((entry) => entry.at)) : Infinity;
+    if (stopped || !Number.isFinite(due)) return;
+    timer = setTimeout(() => enqueue(() => step({ kind: "timer" })), Math.min(2147483647, Math.max(0, due - now())));
+  };
+  const done = /* @__PURE__ */ new Set();
+  const runEffects = async () => {
+    const room = client.room;
+    const stored = decode(room?.host_state);
+    if (stopped || !room || room.status !== "running" || !stored) return;
+    for (const effect of stored.effects) {
+      const key = `${room.round_id ?? ""}:${effect.id}`;
+      if (stopped || done.has(key)) continue;
+      done.add(key);
+      if (effect.type === "finish") {
+        if (client.room?.status !== "running") continue;
+        await client.lifecycle("finished").catch((error) => {
+          if (UNSURE.has(codeOf(error))) done.delete(key);
+          else report(error);
+        });
+      } else if (client.room?.players.find((player) => player.id === effect.player_id)?.account_id) {
+        client.award(effect.player_id, effect.achievement_id).catch((error) => {
+          if (UNSURE.has(codeOf(error))) done.delete(key);
+          else if (!QUIET_AWARDS.has(codeOf(error))) report(error);
+        });
+      }
+    }
+  };
+  async function step(input, asker = null) {
+    const named = input.kind === "action" || input.kind === "command";
+    const sent = /* @__PURE__ */ new Map();
+    for (let tries = 0; ; ) {
+      let data = null;
+      try {
+        if (client.room?.status === "running") data = await gameData();
+      } catch (error) {
+        report(error);
+        if (named) refuse(asker, new GameRejection("failed", { action: input.name }));
+        return;
+      }
+      const room = client.room;
+      if (stopped || !room || room.you.role !== "host") return;
+      if (room.status !== "running") {
+        arm(null);
+        if (named) refuse(asker, new GameRejection("not_running", { action: input.name }));
+        return;
+      }
+      const stored = decode(room.host_state);
+      const setup = !stored;
+      let outcome;
+      let update;
+      try {
+        const env = {
+          players: freeze(room.players.map((player) => ({ ...player }))),
+          hostPlayerId: room.host_player_id ?? null,
+          settings: freeze(json(room.settings, "settings")),
+          gameData: data,
+          set: room.set ? freeze({ ...room.set }) : null,
+          now: now()
+        };
+        outcome = play(def, stored, env, setup ? { kind: "setup", seed: seedOf(randomWords()) } : input);
+        outcome.faults.forEach(report);
+        if (outcome.changed) outcome.stored = { ...outcome.stored, token: randomToken() };
+        update = { expected_version: room.version, ...project(def, outcome.stored, env) };
+        if (bytes(update) > MAX_STATE_BYTES) throw new MiniEngineError(`De spelstand is groter dan 64 KiB (${bytes(update)} bytes).`, "state_too_large");
+      } catch (error) {
+        report(error);
+        if (named) refuse(asker, new GameRejection("error", { action: input.name }));
+        return;
+      }
+      if (setup && outcome.rejection) {
+        tell(outcome.rejection);
+        await client.lifecycle("finished").catch(report);
+        return;
+      }
+      if (!outcome.changed) {
+        if (outcome.rejection) refuse(asker, outcome.rejection);
+        await runEffects();
+        return arm(stored);
+      }
+      sent.set(outcome.stored.token, outcome);
+      try {
+        await client.setState(update);
+      } catch (error) {
+        const code = codeOf(error);
+        const fresh = RETRY.has(code) && await client.waitForSnapshot((next) => next !== room, { timeout: UNSURE.has(code) ? 15e3 : 5e3 }).then(() => true, () => false);
+        const latest = decode(client.room?.host_state);
+        const landed = latest && sent.get(latest.token);
+        if (landed) outcome = landed;
+        else if (fresh && ++tries <= 3) continue;
+        else {
+          report(error);
+          if (named) refuse(asker, new GameRejection("failed", { action: input.name }));
+          return arm(latest);
+        }
+      }
+      await runEffects();
+      if (setup) {
+        sent.clear();
+        tries = 0;
+        continue;
+      }
+      if (outcome.rejection) refuse(asker, outcome.rejection);
+      return arm(decode(client.room?.host_state) ?? outcome.stored);
+    }
+  }
+  const sync = () => {
+    if (syncing || stopped) return;
+    syncing = true;
+    void enqueue(() => {
+      syncing = false;
+      return step({ kind: "sync" });
+    });
+  };
+  const move = (kind, name, actor, raw, asker) => enqueue(() => {
+    let data;
+    try {
+      data = dataOf(raw);
+    } catch {
+      refuse(asker, new GameRejection("invalid_data", { action: name }));
+      return Promise.resolve();
+    }
+    return step({ kind, name, actor, data }, asker);
+  });
+  const offs = [
+    client.on("snapshot", (room) => {
+      if (room.you.role !== "host" || stopped) return;
+      if (room.status !== "running") return arm(null);
+      sync();
+    }),
+    client.on("action", (action) => {
+      if (!isHost() || stopped) return;
+      const player = String(action.player_id);
+      void move("action", String(action.name), player, action.data, { player });
+    }),
+    client.realtime.on(REJECTED, (data, from) => {
+      if (from.role !== "host" || !isObject(data)) return;
+      tell(new GameRejection(String(data.reason), { action: String(data.action ?? ""), details: data.details ?? null }));
+    })
+  ];
+  if (client.room?.you.role === "host" && client.room.status === "running") sync();
+  let copied = { from: void 0, state: null };
+  return {
+    act(name, data = {}) {
+      const room = client.room;
+      if (!room || room.you.role !== "host") return client.action(name, data).then(() => {
+      });
+      const own = room.you.player_id;
+      if (!own) {
+        tell(new GameRejection("no_seat", { action: name }));
+        return Promise.resolve();
+      }
+      return move("action", name, own, data, "page");
+    },
+    command(name, data = {}) {
+      if (!isHost()) return Promise.reject(new GameRejection("host_only", { action: name }));
+      return move("command", name, client.room?.you.player_id ?? null, data, "page");
+    },
+    onReject(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    get state() {
+      const stored = isHost() ? client.room?.host_state : void 0;
+      if (copied.from !== stored) copied = { from: stored, state: freeze(json(decode(stored)?.state ?? null, "state")) };
+      return copied.state;
+    },
+    privateState() {
+      const room = client.room;
+      if (!room) return null;
+      const own = room.you.role === "host" ? room.player_states?.[room.you.player_id ?? ""] : room.private_state;
+      return own ?? null;
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      for (const off of offs) off();
+      listeners.clear();
+    }
+  };
+}
+var seatOf = (player) => {
+  const base = typeof player === "string" ? { id: player } : player;
+  return { name: base.id, connected: true, ready: true, account_id: null, ...base };
+};
+function guarded(strict, run) {
+  if (!strict) return run();
+  const deny = (what, use) => () => {
+    throw new Error(`Rules are deterministic: use ${use} instead of ${what}.`);
+  };
+  const { random } = Math;
+  const RealDate = globalThis.Date;
+  const performance = globalThis.performance;
+  const ownNow = performance ? Object.getOwnPropertyDescriptor(performance, "now") : void 0;
+  Math.random = deny("Math.random()", "ctx.random()");
+  globalThis.Date = new Proxy(RealDate, {
+    construct: (target, args, newTarget) => args.length ? Reflect.construct(target, args, newTarget) : deny("new Date()", "ctx.now")(),
+    apply: deny("Date()", "ctx.now"),
+    get: (target, key, receiver) => key === "now" ? deny("Date.now()", "ctx.now") : Reflect.get(target, key, receiver)
+  });
+  try {
+    if (performance) Object.defineProperty(performance, "now", { value: deny("performance.now()", "ctx.now"), configurable: true, writable: true });
+  } catch {
+  }
+  try {
+    return run();
+  } finally {
+    Math.random = random;
+    globalThis.Date = RealDate;
+    try {
+      if (performance && ownNow) Object.defineProperty(performance, "now", ownNow);
+      else if (performance) Reflect.deleteProperty(performance, "now");
+    } catch {
+    }
+  }
+}
+function testGame(definition, options = {}) {
+  const def = defineGame(definition);
+  const strict = options.strict ?? true;
+  let players = (options.players ?? ["p1", "p2"]).map(seatOf);
+  const hostPlayerId = options.hostPlayerId ?? null;
+  if (hostPlayerId !== null && !players.some((player) => player.id === hostPlayerId)) throw new Error(`testGame: hostPlayerId ${hostPlayerId} is not one of the players.`);
+  let settings = freeze(json(options.settings ?? {}, "settings"));
+  const set = options.set ? freeze({ ...options.set }) : null;
+  const gameData = def.gameData ? guarded(strict, () => def.gameData(options.gameData ?? null, { set })) : null;
+  let now = options.now ?? 0;
+  let status = "lobby";
+  let stored = null;
+  const awards = [];
+  const env = () => ({ players: freeze(players.map((player) => ({ ...player }))), hostPlayerId, settings, gameData, set, now });
+  const published = () => {
+    if (!stored) throw new Error("testGame: call start() first.");
+    const update = guarded(strict, () => project(def, stored, env()));
+    if (strict && bytes(update) > MAX_STATE_BYTES) throw new Error(`testGame: the published state is ${bytes(update)} bytes; the engine allows ${MAX_STATE_BYTES}.`);
+    return update;
+  };
+  const run = (step) => {
+    if (step.kind !== "setup" && status !== "running") {
+      throw new GameRejection("not_running", { action: step.kind === "action" || step.kind === "command" ? step.name : "" });
+    }
+    const outcome = guarded(strict, () => play(def, stored, env(), step));
+    if (step.kind === "setup" && outcome.rejection) {
+      status = "finished";
+      throw outcome.faults[0] ?? outcome.rejection;
+    }
+    if (outcome.changed) {
+      stored = outcome.stored;
+      published();
+    }
+    for (const effect of outcome.effects) {
+      if (effect.type === "finish") status = "finished";
+      else awards.push({ player_id: effect.player_id, achievement_id: effect.achievement_id });
+    }
+    if (outcome.faults[0]) throw outcome.faults[0];
+    if (outcome.rejection) throw outcome.rejection;
+    return stored.state;
+  };
+  const sync = () => status === "running" ? run({ kind: "sync" }) : stored?.state ?? null;
+  const move = (kind, name, actor, data) => {
+    let checked2;
+    try {
+      checked2 = dataOf(data);
+    } catch {
+      throw new GameRejection("invalid_data", { action: name });
+    }
+    return run({ kind, name, actor, data: checked2 });
+  };
+  return {
+    get status() {
+      return status;
+    },
+    get state() {
+      return stored?.state ?? null;
+    },
+    get now() {
+      return now;
+    },
+    get players() {
+      return freeze(players.map((player) => ({ ...player })));
+    },
+    get timers() {
+      return freeze(json(stored?.timers ?? {}, "timers"));
+    },
+    get awards() {
+      return [...awards];
+    },
+    start() {
+      if (status !== "lobby") throw new Error("testGame: the game already started.");
+      status = "running";
+      return run({ kind: "setup", seed: seedOf(options.seed ?? 1) });
+    },
+    act(playerId, name, data = {}) {
+      return move("action", name, playerId, data);
+    },
+    command(name, data = {}) {
+      return move("command", name, hostPlayerId, data);
+    },
+    advance(ms, { away = false } = {}) {
+      const until = now + ms;
+      if (away) now = until;
+      for (let fired = 0; status === "running" && stored; fired++) {
+        if (fired > 1e4) throw new Error("testGame: timers keep firing; does a timer restart itself with 0 ms?");
+        const due = Math.min(...Object.values(stored.timers).map((entry) => entry.at));
+        if (!(due <= until)) break;
+        now = Math.max(now, due);
+        run({ kind: "timer" });
+      }
+      now = until;
+      return stored?.state ?? null;
+    },
+    join(player) {
+      const seat = seatOf(player);
+      if (players.some((entry) => entry.id === seat.id)) throw new Error(`testGame: ${seat.id} already has a seat.`);
+      players = [...players, seat];
+      return sync();
+    },
+    leave(playerId) {
+      if (playerId === hostPlayerId) throw new Error("testGame: the host\u2019s own seat cannot leave.");
+      players = players.filter((player) => player.id !== playerId);
+      return sync();
+    },
+    changeSettings(next) {
+      settings = freeze(json(next, "settings"));
+      return sync();
+    },
+    view(playerId) {
+      const update = published();
+      return playerId === null ? { public_state: update.public_state } : { public_state: update.public_state, private_state: update.player_states[playerId] ?? null };
+    },
+    update() {
+      return published();
+    }
+  };
+}
 export {
   ApiClient,
+  GameRejection,
   MiniEngine,
   MiniEngineError,
   createRoom,
+  defineGame,
   endpoint,
   getGames,
   http,
@@ -611,6 +1232,8 @@ export {
   loadSession,
   normalizeCode,
   removeSession,
+  runGame,
   saveSession,
-  sessionKey
+  sessionKey,
+  testGame
 };

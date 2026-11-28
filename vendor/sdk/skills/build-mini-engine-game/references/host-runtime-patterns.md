@@ -2,6 +2,8 @@
 
 The scaffold's `assets/room.js` holds the queue (`enqueue`), `run`, the ready/start flow and the player list; `assets/app.js` holds the game. The starter templates are worked examples of these recipes: `quiz` (secrets in `host_state` and `player_states`, timers, own sets with an optional picture per question (§13), an achievement), `buzzer` (§9) and `beurten` (turns, players leaving, §12). These recipes extend them. Code is plain JavaScript with JSDoc types, checked by the game's `jsconfig.json`.
 
+**Or let the SDK run the loop (SDK 0.8+, served by Mini Engine 0.10+).** Instead of the hand-written host reducer of §2–§3, a game can write its rules as one definition (`setup`, `actions`, `view`, `on.timer`, …) and call `runGame(client, rules)`: the SDK then does the queue, `expected_version` and retries, the split over the three layers, timers, refusals back to the player and the resume after a host reload, and `testGame` plays the rules in a unit test. See `references/define-game.md` and the `quiz-regels` template. The layers (§1), validation, players leaving (§5) and the role pages stay the same; §9 (realtime buzzers and positions) still needs a hand-written loop.
+
 ## 1. Model state in three layers plus a phase
 
 | Layer | Who receives it | Put here |

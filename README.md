@@ -37,7 +37,7 @@ me init
 `me init` stelt een paar vragen, elk met een standaard, dus Enter, Enter, Enter werkt ook:
 
 - de titel, en het id op de server dat daaruit volgt (aan te passen);
-- het startsjabloon: `stemmen`, `quiz`, `buzzer`, `beurten` of `leeg`;
+- het startsjabloon: `stemmen`, `quiz`, `buzzer`, `beurten`, `leeg` of `quiz-regels`;
 - het aantal spelers;
 - wie de kamer maakt: *Iedereen doet mee*, *TV* of allebei;
 - het uiterlijk: MiniEngineUI met een thema, of eenvoudig;
@@ -68,6 +68,7 @@ me game upload --activate
 | `buzzer` | Wie drukt het snelst na het signaal? | `client.realtime` met de `ts` van de server; de host beslist eerlijk |
 | `beurten` | Om de beurt dobbelen; een 1 kost je de punten van die beurt. | Beurten, spelers die weggaan, overslaan na 30 seconden offline |
 | `leeg` | Een kaal begin: lobby, start, één voorbeeldzet en een einde. | Het kleinste rondje van actie naar host naar state |
+| `quiz-regels` | De quiz, met de spelregels als één definitie (vanaf Mini Engine 0.10). | `defineGame` uit de SDK: pure spelregels, `runGame` als scheidsrechter en `testGame` in de tests (met een kopie van de SDK in `types/mini-engine.js`). `me game upload` en `me doctor` waarschuwen als de server ouder is |
 
 Elk sjabloon is een werkend spel met `host_modes: ["playing", "tv"]`, spelregels in `assets/logic.js` met tests in `tests/logic.test.mjs`, alle woorden in `assets/texts.js`, een icoon, een README, `jsconfig.json` en `.meignore`.
 
