@@ -18,7 +18,7 @@ const client = new MiniEngine(session).connect(); // after the null check
 
 | Member | Who | Notes |
 | --- | --- | --- |
-| `connect()` / `resume()` | all | Returns the client. Reconnects with backoff; `connected` turns true only after the first snapshot. |
+| `connect()` / `resume()` | all | Returns the client. Reconnects with backoff (also after `auth_timeout` from a slow page), at once when the page comes back into view; `connected` turns true only after the first snapshot. |
 | `room` | all | Latest snapshot (`null` before the first one). |
 | `on(event, fn)` / `once(event, fn)` | all | Returns an unsubscribe function. Events: `snapshot` (room), `action` (host only: `{player_id, name, data}`), `status` (`connecting/connected/reconnecting/disconnected`), `error` (`MiniEngineError`), `closed` (terminal reason), `throttled` (`{dropped}`: realtime messages the engine dropped), `achievement` (`{player_id, achievement: {id, title, description}}`, first time only, to everyone), `timer` (0.10+, host only: `{id, deadline, data}`; at least once, once per client, confirmed by the SDK itself). |
 | `waitForSnapshot(predicate?, {timeout?, signal?})` | all | Resolves with a matching current/future snapshot. |
