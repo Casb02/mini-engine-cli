@@ -2,7 +2,7 @@
   "sdk": {
     "name": "@casb02/mini-engine-sdk",
     "version": "0.8.0",
-    "commit": "74750b7d544c90f950b60b01b33cf0a55efe1ebe",
+    "commit": "4b8a91787292be59856cdc9865d16b1ef8ed7e49",
     "dirty": false
   },
   "files": {
@@ -35,12 +35,12 @@
     "sdk/bin/templates/stemmen/index.mjs": "8d5c4c1e8cded9112537a9b0f1ed104fe07c048e14ce3d81fe87dd6afdcca173",
     "sdk/bin/templates/stemmen/logic.js": "7fad6d99db38a4e2b5bfddc4fbba50e6d849ae6253edf48ebc47bc9492207efd",
     "sdk/bin/templates/stemmen/logic.test.mjs": "e2f9f3561b17c0752bb16230f87580ab95679949af0111154a52e13f52fef21d",
-    "sdk/dist/mini-engine.js": "488222476b20551a9f69858f26e9ae5f584a8abe322f5ead0017cb93d1864fce",
-    "sdk/skills/build-mini-engine-game/SKILL.md": "56fb8781ba33784bbedf5146cac541d7f02b163a6274b70fe29a514519eb57e1",
-    "sdk/skills/build-mini-engine-game/references/define-game.md": "854284b94b77af32b24d91f4fbfab565f5cd95a4605d5f7a7168ee2edf1a764c",
-    "sdk/skills/build-mini-engine-game/references/host-runtime-patterns.md": "69c4d3a523325fe689e5902eb1a7417fff295f21d637fb038ed33cfea0abda68",
+    "sdk/dist/mini-engine.js": "6a7684066ebeb6b0c5082bb4345970708e29ff02ecca5312af8b79210a4357c2",
+    "sdk/skills/build-mini-engine-game/SKILL.md": "b4e8fbcf8e862b130077d080f3e0504fa4ee14b6dc34b3ff2c601d9715a796c9",
+    "sdk/skills/build-mini-engine-game/references/define-game.md": "687b41a8c82cc8c4c2c4569bdf17b18e536b1e056665488f8ac4aec0f4845ccd",
+    "sdk/skills/build-mini-engine-game/references/host-runtime-patterns.md": "32b79c7e686fd6f13d0f577b2e3f3d953be288ff6d8687dc561fd49260f1569e",
     "sdk/skills/build-mini-engine-game/references/manifest-and-settings.md": "f2be733150b566a1d9aa2233b8a90daa2e780c3793d2159ace2e5934c103dfd4",
-    "sdk/skills/build-mini-engine-game/references/sdk-api.md": "8066ef55fea580bbcec49779ae9a700572d3774767724b53577afd2754c7f421",
+    "sdk/skills/build-mini-engine-game/references/sdk-api.md": "6d632a10cae3d977852e29d195cc55224295c005dde35b4a419efa283b4c4c05",
     "sdk/skills/build-mini-engine-game/references/verify-and-troubleshoot.md": "c0516a5116b4d1e205a2dc982a570ac8c3bbea8de7731810078966cd192b5417",
     "sdk/skills/build-mini-engine-game/scripts/play.mjs": "9684f84425a42fce6b02df0fce8f31b7f7e172a88667493075de6609f49e880a",
     "sdk/skills/design-mini-engine-game-ui/SKILL.md": "aa02d66c9b7b0de894a06ec6188f9f605eca6a7d8411f22a0eccb70c2f581da7",
@@ -58,6 +58,6 @@
     "sdk/skills/mini-engine-ui/kit/ui/qr.d.ts": "a5b7bd6a241c7129c9ef31a0036cea0604f513db8f4bcfa56c63d33f086a54f5",
     "sdk/skills/mini-engine-ui/kit/ui/qr.js": "7f0e61c2f13bb3724edee7bfb876e13c54ac9ee4fcfa283c9fa93cfb1241c325",
     "sdk/skills/mini-engine-ui/references/components.md": "a3cf39e3ef9d4905f2530278b90f932a587a9ac46fda98bee29d06b96c2d2702",
-    "sdk/types/mini-engine.d.ts": "3fa9efc80c41eb8c7bfb9e143994b90a43df57273d9e1c48a6c07c9c85e9c2e1"
+    "sdk/types/mini-engine.d.ts": "0511acb609681cbd1f81a5c7e14664a64c7d5dc66600d24186abde4d888965c9"
   }
 }
