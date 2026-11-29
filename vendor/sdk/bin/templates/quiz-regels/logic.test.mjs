@@ -1,8 +1,8 @@
-// The rules, played without a server: testGame (from the SDK copy in types/) runs setup, moves and timers
+// The rules, played without a server: testGame (from the SDK's test entry, copied to types/) runs setup, moves and timers
 // on a fake clock with a fixed seed, and shows what each seat would see.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { testGame } from '../types/mini-engine.js';
+import { testGame } from '../types/mini-engine-test.js';
 import quiz, { REVEAL_MS, imageOf, parseQuestion } from '../assets/logic.js';
 
 const gameData = {

@@ -151,6 +151,12 @@ describe('me dev speaks the engine protocol', () => {
     const sdk = await call(base, '/sdk/mini-engine.js');
     assert.equal(sdk.status, 200);
     assert.match(sdk.text, /\bMiniEngine\b/);
+    assert.doesNotMatch(sdk.text, /function testGame/, 'testGame is not in the bundle every page loads');
+    const forTests = await call(base, '/sdk/mini-engine-test.js');
+    assert.equal(forTests.status, 200);
+    assert.match(forTests.text, /function testGame/);
+    assert.match(forTests.text, /from "\.\/mini-engine\.js"/);
+    assert.match((await call(base, '/sdk/mini-engine-test.d.ts')).text, /export declare function testGame/);
     assert.equal((await call(base, `/api/v1/games/${gameId}/judge?room=${room.code}`)).json.error.code, 'game_page_not_found');
   });
 

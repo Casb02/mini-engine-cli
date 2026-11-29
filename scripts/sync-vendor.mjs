@@ -16,6 +16,9 @@ const COPIES = [
   ['bin', 'sdk/bin'],
   ['types/mini-engine.d.ts', 'sdk/types/mini-engine.d.ts'],
   ['dist/mini-engine.js', 'sdk/dist/mini-engine.js'],
+  // The SDK's test entry (testGame); it imports ./mini-engine.js. The quiz-regels scaffold copies both into types/.
+  ['types/mini-engine-test.d.ts', 'sdk/types/mini-engine-test.d.ts'],
+  ['dist/mini-engine-test.js', 'sdk/dist/mini-engine-test.js'],
   ['skills', 'sdk/skills'],
 ];
 
