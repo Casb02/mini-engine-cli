@@ -1,5 +1,5 @@
 import { bad, conflict, EngineError, forbidden } from './errors.mjs';
-import { jsonBytes, stringify } from './json.mjs';
+import { jsonBytes, jsonDepth, MAX_JSON_DEPTH, stringify } from './json.mjs';
 import { hasControl } from './schema.mjs';
 
 // Sealed envelopes, as the engine keeps them since 0.11 (src/sealed.rs): answers the server holds until every seat handed one
@@ -23,8 +23,6 @@ export const MIN_SUBMISSION_BYTES = 64;
 /** Attempts per seat per envelope, the first and refused ones included. */
 export const MAX_SUBMITS = 20;
 export const MAX_SEALED_DATA_BYTES = 256;
-/** How deeply a submission or data may nest, as in the engine: the saved room nests them four levels down, and serde_json reads 128. */
-export const MAX_JSON_DEPTH = 64;
 const MIN_MS = 1000;
 const MAX_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -32,17 +30,8 @@ const revealed = sealed => sealed.revealed_at !== null;
 const complete = sealed => sealed.players.every(player => sealed.entries.has(player));
 /** Every seat's share, sealed or open, until it is cleared: never what was handed in, or the max_bytes of a next envelope would tell. */
 const reserved = sealed => sealed.max_bytes * sealed.players.length;
-/** Whether a value nests more than `max` arrays and objects deep. */
-export function tooDeep(value, max = MAX_JSON_DEPTH) {
-  const stack = [[value, 0]];
-  while (stack.length) {
-    const [item, depth] = stack.pop();
-    if (item === null || typeof item !== 'object') continue;
-    if (depth + 1 > max) return true;
-    for (const child of Array.isArray(item) ? item : Object.values(item)) stack.push([child, depth + 1]);
-  }
-  return false;
-}
+/** As the engine's check_json_depth: the saved room nests these four levels down, and serde_json reads 128 back. */
+const depthError = (what, value) => (jsonDepth(value) > MAX_JSON_DEPTH ? bad(`${what} mag hoogstens ${MAX_JSON_DEPTH} niveaus diep zijn (arrays en objecten in elkaar).`) : null);
 const tooLarge = message => new EngineError(413, 'sealed_too_large', message);
 const message = (id, sealed) => stringify({ type: 'sealed.revealed', id, started_at: sealed.started_at, reason: sealed.reason, data: sealed.data });
 const notFound = () => new EngineError(404, 'sealed_not_found', 'Deze envelop bestaat niet.');
@@ -79,7 +68,8 @@ export function startSealed(room, identity, id, options, now) {
   const key = options.key ?? null;
   if (ms !== null && (ms < MIN_MS || ms > MAX_MS)) throw bad('Een deadline ligt 1 seconde tot 7 dagen verder (1000 tot 604800000 ms).');
   if (jsonBytes(data) > MAX_SEALED_DATA_BYTES) throw bad('Envelopdata mag maximaal 256 bytes zijn.');
-  if (tooDeep(data)) throw bad('Envelopdata mag hoogstens 64 niveaus diep zijn.');
+  const deep = depthError('Envelopdata', data);
+  if (deep) throw deep;
   if (key !== null && (key.length === 0 || Buffer.byteLength(key) > 64 || hasControl(key))) throw bad('Gebruik een key van 1–64 bytes zonder controletekens.');
   const wanted = options.max_bytes ?? MAX_SUBMISSION_BYTES;
   if (!Number.isInteger(wanted) || wanted < 1 || wanted > MAX_SUBMISSION_BYTES) throw bad('max_bytes is een heel getal van 1 tot 8192.');
@@ -125,7 +115,7 @@ export function submitSealed(room, identity, id, value, now) {
   sealed.submits.set(seat, tries + 1);
   let refusal = null;
   if (value === null || value === undefined) refusal = bad('Een inzending kan niet null zijn.');
-  else if (tooDeep(value)) refusal = bad('Een inzending mag hoogstens 64 niveaus diep zijn.');
+  else if (depthError('Een inzending', value)) refusal = depthError('Een inzending', value);
   else if (jsonBytes(value) > sealed.max_bytes) refusal = tooLarge(`Een inzending in deze envelop mag hoogstens ${sealed.max_bytes} bytes zijn.`);
   else if (sealed.once && sealed.entries.has(seat)) refusal = conflict('sealed_submitted', 'Je hebt al ingeleverd. Bij deze envelop kun je dat niet meer veranderen.');
   if (refusal) return { ...unchanged(), saved: true, refusal };

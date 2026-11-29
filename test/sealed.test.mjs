@@ -6,7 +6,8 @@ import { after, before, describe, test } from 'node:test';
 import { gameFiles } from '../vendor/sdk/bin/templates.mjs';
 import { ApiClient, MiniEngine } from '../vendor/sdk/dist/mini-engine.js';
 import { DevEngine } from '../src/dev/engine.mjs';
-import { MAX_JSON_DEPTH, MAX_SEALED, MAX_SEALED_BYTES, MAX_SUBMISSION_BYTES, MAX_SUBMITS } from '../src/dev/sealed.mjs';
+import { MAX_JSON_DEPTH } from '../src/dev/json.mjs';
+import { MAX_SEALED, MAX_SEALED_BYTES, MAX_SUBMISSION_BYTES, MAX_SUBMITS } from '../src/dev/sealed.mjs';
 import { parseCommand } from '../src/dev/socket.mjs';
 import { BIN, tempHome } from './helpers/run.mjs';
 
