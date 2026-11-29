@@ -1,7 +1,78 @@
 // src/test.ts
-import { GameRejection, MiniEngineError, defineGame, gameInternals } from "./mini-engine.js";
+import { GameRejection, MiniEngineError, __internals, defineGame } from "./mini-engine.js";
+
+// src/internal.ts
+var MAX_STATE_BYTES = 65536;
+var MAX_SEAL_DEPTH = 64;
+var MAX_SUBMISSION_BYTES = 8192;
+var SEAL_KEY = "me:";
+var isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var byteLength = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
+function json(value, path, depth = 0, max = 65) {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (depth >= max) throw new RangeError(`${path} nests more than ${max} levels deep.`);
+  if (Array.isArray(value)) return value.map((item, index) => {
+    if (item === void 0) throw new TypeError(`${path}[${index}] is undefined; use null.`);
+    return json(item, `${path}[${index}]`, depth + 1, max);
+  });
+  if (isObject(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    return Object.fromEntries(Object.keys(value).sort().filter((key) => value[key] !== void 0).map((key) => [key, json(value[key], `${path}.${key}`, depth + 1, max)]));
+  }
+  const kind = typeof value === "object" ? value.constructor?.name ?? "object" : String(value);
+  throw new TypeError(`${path} is ${kind}: state holds only plain objects, arrays, strings, finite numbers, booleans and null.`);
+}
+function same(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => same(item, b[index]));
+  if (!isObject(a) || !isObject(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]));
+}
+function freeze(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const item of Object.values(value)) freeze(item);
+  }
+  return value;
+}
+var dataOf = (value) => isObject(value) ? json(value, "data") : {};
+function draw(rng) {
+  const [a = 0, b = 0, c = 0, d = 0] = rng;
+  const t = (a + b | 0) + d | 0;
+  rng[0] = (b ^ b >>> 9) >>> 0;
+  rng[1] = c + (c << 3) >>> 0;
+  rng[2] = ((c << 21 | c >>> 11) + t | 0) >>> 0;
+  rng[3] = d + 1 >>> 0;
+  return (t >>> 0) / 4294967296;
+}
+function seedOf(seed) {
+  let rng;
+  if (Array.isArray(seed)) rng = seed.map((word) => word >>> 0);
+  else {
+    const text = String(seed);
+    let [h1, h2, h3, h4] = [1779033703, 3144134277, 1013904242, 2773480762];
+    for (let i = 0; i < text.length; i++) {
+      const k = text.charCodeAt(i);
+      h1 = h2 ^ Math.imul(h1 ^ k, 597399067);
+      h2 = h3 ^ Math.imul(h2 ^ k, 2869860233);
+      h3 = h4 ^ Math.imul(h3 ^ k, 951274213);
+      h4 = h1 ^ Math.imul(h4 ^ k, 2716044179);
+    }
+    rng = [h1, h2, h3, h4].map((word) => word >>> 0);
+  }
+  for (let i = 0; i < 15; i++) draw(rng);
+  return rng;
+}
+var namedSeats = (pending, env) => {
+  const seats = env.players.map((player) => player.id);
+  return pending.start.players ? pending.start.players.filter((player) => seats.includes(player)) : seats;
+};
+var bytes = (update) => byteLength({ public: update.public_state, host: update.host_state ?? null, players: update.player_states ?? {} });
+
+// src/test.ts
 export * from "./mini-engine.js";
-var { json, same, freeze, play, project, bytes, byteLength, dataOf, seedOf, namedSeats, MAX_STATE_BYTES, MAX_SUBMISSION_BYTES, MAX_SEAL_DEPTH, SEAL_KEY } = gameInternals;
+var { play, project } = __internals;
 var MAX_SEALED = 8;
 var MAX_SEALED_BYTES = 65536;
 var MIN_SUBMISSION_BYTES = 64;
