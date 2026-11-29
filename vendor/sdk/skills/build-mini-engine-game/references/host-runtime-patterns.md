@@ -449,15 +449,28 @@ The referee recomputes the clock on every snapshot, sets a timer to `since + OFF
 
 ```js
 let lock = null;
-const wanted = () => client.room?.status === 'running' && document.visibilityState === 'visible';
+// `client.awake`: a screen the game lets rest (engine 0.11+) lets go too, or the phone never locks.
+const wanted = () => client.room?.status === 'running' && client.awake !== false && document.visibilityState === 'visible';
 async function keepScreenOn() {
   if (!wanted()) { lock?.release().catch(() => {}); lock = null; return; }
   if (lock || !('wakeLock' in navigator)) return;
   try { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); } catch {}
 }
 client.on('snapshot', keepScreenOn);
+client.on('attention', keepScreenOn);
 document.addEventListener('visibilitychange', keepScreenOn);
 ```
+
+**Let waiting phones rest (engine 0.11+).** Holding every screen on costs battery while a player waits ten minutes. Let each seat rest during someone else's turn and wake on its own; the room page dims the game, lets the phone lock and lights it again with a short buzz when the turn comes:
+
+```js
+// In the render of every page (player and host): the same value again does nothing.
+const me = room.you.player_id;
+if (me) client.attention(game?.phase !== 'turn' || game.turn === me);
+client.on('attention', ({ awake }) => (awake ? scene.start() : scene.stop())); // pause your own render loop
+```
+
+**Let go of your own wake lock while the screen rests.** A page that holds a wake lock itself (the recipe above, the scaffold's `keepScreenOn`) must release it while `client.awake` is false and ask again on the `attention` event, or the phone never locks. A resting connection gets no realtime meant for the whole room (positions, reactions), but snapshots and events addressed to it keep coming, and the values are current again as soon as it wakes. The host connection never rests, so referee logic that listens to realtime is safe; the TV (`player_id` null) and the display never call it. A phone whose screen went off sees its turn when it is unlocked: back in view the client reconnects at once; the offline skip above still applies to a player who does not come back.
 
 ## 13. Own sets with pictures (engine 0.8+)
 

@@ -18,6 +18,7 @@ const COMMANDS = {
   lifecycle: { status: 'status', request_id: 'string?' },
   settings: { expected_version: 'u64', settings: 'value', request_id: 'string?' },
   ping: { request_id: 'string?' },
+  attention: { awake: 'bool', request_id: 'string?' },
   ready: { ready: 'bool', request_id: 'string?' },
   configure: { expected_version: 'u64', config: 'value', request_id: 'string?' },
   award: { player_id: 'string', achievement_id: 'string', request_id: 'string?' },
@@ -249,6 +250,7 @@ export function serveRoomSocket(ws, engine, code) {
       case 'settings':
         return engine.settings(code, token, { expected_version: command.expected_version, settings: command.settings });
       case 'ping':
+      case 'attention':
         return null;
       case 'auth':
         throw bad('Je bent al geauthenticeerd.');
@@ -313,6 +315,13 @@ export function serveRoomSocket(ws, engine, code) {
       command = parseCommand(raw);
     } catch {
       sendError(requestId, bad('Ongeldig websocketbericht.'));
+      return;
+    }
+    // Resting concerns only this connection's realtime, as in the engine: on waking the current values come before the ack.
+    if (command.type === 'attention') {
+      const values = engine.attention(code, attachment, command.awake);
+      if (values !== null) send(values);
+      send({ type: 'ack', request_id: requestId });
       return;
     }
     if (command.type === 'settings') {

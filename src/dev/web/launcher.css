@@ -183,6 +183,11 @@ h2,
 .dot.on {
   background: light-dark(#2f7a4f, #5fbf86);
 }
+/* Connected, but the game let the screen rest: a ring instead of a dot. */
+.dot.on.rest {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px light-dark(#2f7a4f, #5fbf86);
+}
 .quiet {
   font: inherit;
   font-size: 0.85rem;

@@ -9,6 +9,8 @@ export const MAX_TARGETS = 16;
 export const RATE_PER_SECOND = 60;
 export const BURST = 120;
 export const REPORT_INTERVAL = 5000;
+/** A connection that woke up rests again no sooner than this, so at most four rt.values a second; an earlier rest begins when the time is up. */
+export const REST_AFTER_WAKE = 250;
 
 const NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 const FIELDS = { 'rt.emit': ['type', 'channel', 'data', 'to', 'echo'], 'rt.set': ['type', 'key', 'value'], 'rt.reset': ['type'] };
@@ -25,6 +27,12 @@ export function createPeer(identity, connection, deliver) {
     sender: identity.role === 'player' ? (playerId ?? '') : identity.role,
     from: stringify({ role: identity.role, player_id: playerId }),
     revoked: false,
+    // The client let its screen rest (0.11): realtime for the whole room passes it by.
+    resting: false,
+    // When it last woke up, and a rest it asked for too soon after, with the timer that begins it.
+    woke: null,
+    restAt: null,
+    restTimer: null,
     deliver,
   };
 }
@@ -69,8 +77,10 @@ function target(value) {
   throw invalid();
 }
 
-function reaches(peer, origin, echo, to) {
+function reaches(peer, origin, echo, to, notice) {
   if (peer.revoked || (origin === peer.connection && !echo)) return false;
+  // A resting peer gets only what is addressed to it (its own echo too) and achievements. Values and resets come in the rt.values it gets on waking.
+  if (peer.resting && !notice && origin !== peer.connection && (to.kind === 'all' || to.kind === 'players')) return false;
   switch (to.kind) {
     case 'all':
       return true;
@@ -89,10 +99,12 @@ const bySlot = (a, b) => (a.sender < b.sender ? -1 : a.sender > b.sender ? 1 : a
 const valueFrame = entry => `{"type":"rt.value",${entry.slice(1)}`;
 
 export class Realtime {
-  constructor() {
+  /** `onRest(peer)`: a rest asked too soon after waking began, 250 ms later. */
+  constructor({ onRest = () => {} } = {}) {
     this.peers = new Set();
     this.values = new Map();
     this.bytes = 0;
+    this.onRest = onRest;
   }
 
   subscribe(peer) {
@@ -102,6 +114,18 @@ export class Realtime {
 
   unsubscribe(peer) {
     this.peers.delete(peer);
+    clearTimeout(peer.restTimer);
+    peer.restTimer = null;
+  }
+
+  /** The rest a peer asked for too soon after waking begins now. */
+  begin(peer) {
+    clearTimeout(peer.restTimer);
+    peer.restTimer = null;
+    if (peer.restAt === null) return;
+    peer.restAt = null;
+    peer.resting = true;
+    this.onRest(peer);
   }
 
   valuesFrame() {
@@ -109,8 +133,39 @@ export class Realtime {
     return `{"type":"rt.values","values":[${entries.join(',')}]}`;
   }
 
-  send(text, origin, echo, to) {
-    for (const peer of [...this.peers]) if (reaches(peer, origin, echo, to)) peer.deliver(text);
+  send(text, origin, echo, to, notice = false) {
+    const now = performance.now();
+    for (const peer of [...this.peers]) {
+      if (peer.restAt !== null && peer.restAt <= now) this.begin(peer);
+      if (reaches(peer, origin, echo, to, notice)) peer.deliver(text);
+    }
+  }
+
+  /**
+   * Whether `peer` rests (0.11); returns whether that changed now. The host referees a browser game and never rests. A rest
+   * within REST_AFTER_WAKE of the last wake-up begins when that time is up; a wake-up before then changes nothing.
+   */
+  rest(peer, awake, now = performance.now()) {
+    if (awake) {
+      peer.restAt = null;
+      clearTimeout(peer.restTimer);
+      peer.restTimer = null;
+      if (!peer.resting) return false;
+      peer.resting = false;
+      peer.woke = now;
+      return true;
+    }
+    if (peer.resting || peer.role === 'host') return false;
+    if (peer.woke !== null && peer.woke + REST_AFTER_WAKE > now) {
+      peer.restAt = peer.woke + REST_AFTER_WAKE;
+      // Also without a frame to filter, so the overview of me dev shows the ring on time.
+      clearTimeout(peer.restTimer);
+      peer.restTimer = setTimeout(() => this.begin(peer), peer.restAt - now);
+      peer.restTimer.unref?.();
+      return false;
+    }
+    peer.resting = true;
+    return true;
   }
 
   handle(peer, raw, ts) {
@@ -183,7 +238,7 @@ export class Realtime {
       player_id: playerId,
       achievement: { id: achievement.id, title: achievement.title, description: achievement.description },
     });
-    this.send(text, null, false, ALL);
+    this.send(text, null, false, ALL, true);
   }
 }
 
