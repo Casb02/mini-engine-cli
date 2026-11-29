@@ -9,7 +9,7 @@ Met de Mini Engine CLI maak, test en publiceer je je eigen partygames voor Mini 
 
 Documentatie: [docs.miniengine.nl](https://docs.miniengine.nl/publiceren/cli.html). De routes die de CLI gebruikt, staan bij [API: ontwikkelaars](https://docs.miniengine.nl/api/ontwikkelaars.html).
 
-De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini Engine 0.3 of nieuwer; achievements en eigen sets in `manifest.json` hebben Mini Engine 0.5 nodig, afbeeldingen in eigen sets Mini Engine 0.8, de ruimte voor afbeeldingen per account beheren Mini Engine 0.8.1, en privégames en uitnodigingen Mini Engine 0.9.
+De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini Engine 0.3 of nieuwer; achievements en eigen sets in `manifest.json` hebben Mini Engine 0.5 nodig, afbeeldingen in eigen sets Mini Engine 0.8, de ruimte voor afbeeldingen per account beheren Mini Engine 0.8.1, privégames en uitnodigingen Mini Engine 0.9, en timers en het sjabloon `quiz-regels` Mini Engine 0.10.
 
 ## Installeren
 
@@ -37,7 +37,7 @@ me init
 `me init` stelt een paar vragen, elk met een standaard, dus Enter, Enter, Enter werkt ook:
 
 - de titel, en het id op de server dat daaruit volgt (aan te passen);
-- het startsjabloon: `stemmen`, `quiz`, `buzzer`, `beurten` of `leeg`;
+- het startsjabloon: `stemmen`, `quiz`, `buzzer`, `beurten`, `leeg` of `quiz-regels`;
 - het aantal spelers;
 - wie de kamer maakt: *Iedereen doet mee*, *TV* of allebei;
 - het uiterlijk: MiniEngineUI met een thema, of eenvoudig;
@@ -68,6 +68,7 @@ me game upload --activate
 | `buzzer` | Wie drukt het snelst na het signaal? | `client.realtime` met de `ts` van de server; de host beslist eerlijk |
 | `beurten` | Om de beurt dobbelen; een 1 kost je de punten van die beurt. | Beurten, spelers die weggaan, overslaan na 30 seconden offline |
 | `leeg` | Een kaal begin: lobby, start, één voorbeeldzet en een einde. | Het kleinste rondje van actie naar host naar state |
+| `quiz-regels` | De quiz, met de spelregels als één definitie (vanaf Mini Engine 0.10). | `defineGame` uit de SDK: pure spelregels, `runGame` als scheidsrechter en `testGame` in de tests (met een kopie van de SDK in `types/mini-engine.js`). `me game upload` en `me doctor` waarschuwen als de server ouder is |
 
 Elk sjabloon is een werkend spel met `host_modes: ["playing", "tv"]`, spelregels in `assets/logic.js` met tests in `tests/logic.test.mjs`, alle woorden in `assets/texts.js`, een icoon, een README, `jsconfig.json` en `.meignore`.
 
@@ -142,7 +143,7 @@ De CLI bevat de skills uit de Mini Engine SDK voor Claude Code: `build-mini-engi
 
 ```
 ✓ Node.js 22.12.0
-✓ CLI 0.9.0 is de nieuwste versie
+✓ CLI 0.10.0 is de nieuwste versie
 ✓ Server https://miniengine.nl (standaard) is bereikbaar, Mini Engine 0.6.1
 ✗ Geen dev key voor https://miniengine.nl; uploaden kan nog niet. Spelen met me dev lukt wel.
     Vraag een dev key aan wie de server beheert en log in met: me auth
@@ -177,11 +178,98 @@ cd mijn-spel
 me dev
 ```
 
-`me dev` controleert eerst `manifest.json` zoals `me game upload` dat doet en start dan een kleine server die de engine nabootst voor games met `runtime: "host"`: kamers, spelers en klaar zijn, state met versies, acties naar de spelleider, realtime, achievements en game-data (of een eigen set met `--set`). In de browser zie je de spelleider, het tv-scherm en de spelers naast elkaar. Elke stoel draait op een eigen poort, dus elke speler heeft een eigen sessie, net als op een eigen telefoon. Met **Speler toevoegen** schuift er iemand aan, met **Nieuwe kamer** begin je opnieuw. Is `default_host_mode` `"playing"`, dan speelt de spelleider mee zoals op de echte engine: hij heeft een eigen stoel die altijd klaar staat, en elke snapshot heeft `host_player_id`.
+`me dev` controleert eerst `manifest.json` zoals `me game upload` dat doet en start dan een kleine server die de engine nabootst voor games met `runtime: "host"`: kamers, spelers en klaar zijn, state met versies, acties naar de spelleider, realtime, achievements, timers en game-data (of een eigen set met `--set`). In de browser zie je de spelleider, het tv-scherm en de spelers naast elkaar. Elke stoel draait op een eigen poort, dus elke speler heeft een eigen sessie, net als op een eigen telefoon. Met **Speler toevoegen** schuift er iemand aan, met **Nieuwe kamer** begin je opnieuw. Is `default_host_mode` `"playing"`, dan speelt de spelleider mee zoals op de echte engine: hij heeft een eigen stoel die altijd klaar staat, en elke snapshot heeft `host_player_id`. Net als de engine sinds 0.10 stuurt `me dev` een client die daarom vraagt (de SDK doet dat sinds 0.8) alleen wat voor hem veranderde: een klein `presence`-frame als iemand verbindt, wegvalt of zich klaarzet, een `version`-frame als zijn rol alleen een nieuwe versie ziet, en niets als zijn projectie gelijk bleef. Zie [het websocketprotocol](https://docs.miniengine.nl/api/websocket.html#alleen-wat-jou-raakt).
 
-Pas je iets aan in de map, dan laden de stoelen opnieuw en blijft de kamer bestaan. Een fout in het manifest zie je in het overzicht en in de terminal. Gekregen achievements verschijnen in de terminal. De kamer krijgt de `default_host_mode` uit het manifest; wil je lokaal TV of een aparte spelleider proberen, zet die dan even als standaard. Alles staat alleen in het geheugen; stoppen doe je met Ctrl+C.
+Pas je iets aan in de map, dan laden de stoelen opnieuw en blijft de kamer bestaan. Een fout in het manifest zie je in het overzicht en in de terminal. Gekregen achievements verschijnen in de terminal, en ook elke timer die afloopt. De kamer krijgt de `default_host_mode` uit het manifest; wil je lokaal TV of een aparte spelleider proberen, zet die dan even als standaard. Alles staat alleen in het geheugen; stoppen doe je met Ctrl+C.
+
+Timers (`client.timers`, sinds Mini Engine 0.10) lopen in `me dev` op de klok van je computer, met dezelfde regels als de engine: alleen de spelleider zet ze (1 seconde tot 7 dagen), de deadline staat in `room.timers` van elke snapshot, en bij afloop krijgt de spelleider een `timer`-bericht, opnieuw bij elke nieuwe verbinding tot de SDK het bevestigt, ook als zijn tabblad even weg was. De ack op een `ping` heeft `ts`, dus `client.clock` werkt ook lokaal. Omdat alles in het geheugen staat, verdwijnen timers als je `me dev` stopt; het overleven van een herstart test je op een echte server. `me dev` volgt de regels van de timers zelf, maar niet die van de server eromheen: kamers verlopen er niet (dus ook niet na 72 uur zonder activiteit), een volle server laat er geen stille kamer gaan, en de HTTP-routes voor timers hebben er geen limiet per minuut.
 
 Het overzicht en elke stoel bedienen dezelfde adressen als de server, zoals `/api/v1/rooms` en `/room/CODE/ROL`. Zo kan een script met Playwright een hele kamer bespelen; de skill `build-mini-engine-game` levert daarvoor `scripts/play.mjs`.
+
+### Geheimen die uitlekken
+
+De meest gemaakte fout in een eigen spel is een waarde uit `host_state` of `data.json` die in `public_state` of bij een andere speler belandt, zodat iedereen het antwoord al ziet. `me dev` kijkt daarom na elke `set_state` of een geheim te zien is voor wie het niet hoort te zien. Is dat zo, dan meldt de terminal het:
+
+```
+Lek: host_state.answer → public_state.round.hint
+  Dani, Sander en het scherm zien "Venus" terwijl het nog geheim is. Hoort het zo, zet dan de regel hierboven in .meleaks.
+```
+
+In het overzicht krijgen de stoelen die het zien een rode rand, met het pad en de waarde die die stoel ziet. In een tv-kamer is de pagina van de spelleider het gedeelde scherm, dus die wordt ook rood. Een spelleider die meedoet of alleen leidt, mag alles zien. Elk lek komt één keer in de terminal. Na een herlading (ook van alleen `.meleaks`), in een nieuwe ronde en bij **Nieuwe kamer** begint dat opnieuw, en een lek met een andere waarde meldt `me dev` ook opnieuw: zo zie je of je oplossing werkt.
+
+Een melding moet bijna altijd kloppen. Daarom kijkt `me dev` alleen naar velden met een geheime naam, en mist hij liever een lek dan dat hij vals alarm geeft.
+
+Wat geheim is:
+
+- Een tekst in een veld met een geheime naam in `host_state`, `player_states` of `data.json` (of de set van `--set`). In een lijst tellen de naam van de lijst en de namen eronder.
+- Een geheime naam heeft een van deze woorden: `answer`, `antwoord`, `solution`, `oplossing`, `secret`, `geheim`, `geheime`, `word`, `woord`, `correct`, `juist` of `juiste`; in `host_state` en `player_states` ook `rol` of `role`. Is een rol in je spel openbaar (wie er tekent), dan geeft dat één melding die je in `.meleaks` toestaat. `me dev` knipt een naam in woorden bij hoofdletters (camelCase), `_`, `-` en cijfers: `correctAnswer`, `juiste_antwoord`, `geheimeRol` en `answer2` tellen, `geheimwoord` niet.
+- Met `option`, `keuze`, `choice`, `hint` of `tip` erin telt een naam niet, behalve als `correct`, `juist` of `juiste` erin staat (`correctOption`, `juisteKeuze`). `right` en `goed(e)` tellen alleen naast zo'n woord of naast `answer` of `antwoord` (`rightChoice`). `answers` en `antwoorden` zijn meestal de keuzes en tellen niet.
+- Een heel getal met een geheime naam naast één lijst met teksten maakt die keuze geheim, zoals `correct: 2` naast `answers` in de quiz. Telt de naam iets (`count`, `aantal`, `total`, `totaal`, `score`, `punten`, `points`, `num` of `number`, zoals `correctCount`), dan is het geen keuze.
+- Met `geheim <pad>` in `.meleaks` maak je meer velden geheim, zoals `geheim player_states.*.hand`, of de plek in Spyfall: `geheim host_state.locatie` en `geheim player_states.*.locatie`.
+- Nooit geheim: teksten met minder dan 4 letters of cijfers, teksten van alleen cijfers, getallen, booleans, spelersnamen en -id's, de kamercode, de instellingen en de titels van het spel en de set.
+
+Wanneer het een lek is:
+
+- Een geheim telt ook in een langere tekst, als hele woorden en zonder op hoofdletters te letten: `Venus` in `Het is venus!`. Een geheim van meer dan 12 woorden telt alleen als de hele tekst gelijk is.
+- `public_state` zien alle spelers die het geheim niet zelf hebben, het scherm, en in een tv-kamer de tv.
+- In de `player_states` van een andere speler is het geheim van een speler alleen een lek als de tekst over de eigenaar gaat: onder zijn id of naam, naast een veld `id` (of `player`, `player_id`, `speler`, `speler_id`) met zijn id, of in een zin met zijn naam. Heeft die andere speler hetzelfde geheim, zoals twee weerwolven, dan is het gedeeld.
+- Een geheim van de spelleider of uit `data.json` mag de spelleider aan één of meer spelers geven. Krijgt elke speler het (twee of meer), dan is het niet meer geheim en meldt `me dev` het.
+- Een heel item in een lijst van twee of meer, naast een item dat geen geheim van dezelfde eigenaar is, verraadt niets: de keuzes bij een vraag, de rollen in dit spel, de anonieme antwoorden in Fibbage. Een zin in een lijst is geen keuze.
+- Alleen op het moment dat een tekst geheim wordt, vergeleken met de `set_state` ervoor. Een geheim in `host_state` of `player_states` is dan nieuw op die plek, voor die eigenaar. Een geheim veld van een record in een lijst (een vraag met antwoord, in `data.json` of in `host_state`) wordt geheim zodra het record voor het eerst te zien is, herkend aan een tekst van dat record die nergens anders staat; het antwoord van een vraag die niet te zien is, is toeval. Een woord uit een voorraad in `data.json`, zoals `secretWords`, wordt geheim zodra het in `host_state` of `player_states` komt.
+- Stond de tekst in de `set_state` ervoor al op dezelfde plek in `public_state`, dan was hij al openbaar.
+- Lukt de controle van een `set_state` niet binnen 50 ms, dan slaat `me dev` hem over en zegt dat één keer per kamer. Bij de volgende `set_state` controleert hij de overgeslagen eerst, zodat een lek vlak daarna niet wegvalt.
+- Staat er na drie `set_state`s wel tekst in `host_state` of `player_states`, maar geen enkel veld met een geheime naam, dan zegt de terminal één keer per kamer hoe je ze markeert.
+
+Wat `me dev` daardoor niet ziet:
+
+- velden zonder geheime naam, zoals `hand`, `kaarten`, `locatie`, `code` of wat spelers schreven; maak ze geheim met `geheim` in `.meleaks`;
+- geheime getallen, want die zijn niet te onderscheiden van een score;
+- een geheim dat pas in een latere `set_state` te zien is, zoals een hint halverwege een ronde, want dat lijkt op een onthulling;
+- een geheim van de spelleider dat bij een deel van de spelers belandt.
+
+Eén vals alarm blijft mogelijk: komt een antwoord pas bij de onthulling in `host_state`, zonder de vraag ernaast, dan lijkt dat op een lek. Zet de vraag in hetzelfde object, of sta het toe in `.meleaks`.
+
+Met een bestand `.meleaks` in de map van je spel stuur je de controle bij. Net als `.meignore` wordt het niet geüpload.
+
+```
+# Het thema is geheim, maar de titel mag het noemen.
+host_state.geheim_thema → public_state.titel
+# Spyfall: de plek is geheim, de spion krijgt hem niet.
+geheim host_state.locatie
+geheim player_states.*.locatie
+geheim player_states.*.hand
+geheim data.json:vragen[].uitleg   # een opmerking mag ook achter een regel
+```
+
+- Een regel met `→` (of `->`) staat een lek toe; kopieer hem uit de melding. `*` is een speler of één sleutel, `[]` elke plek in een lijst, en een pad geldt ook voor alles eronder. Een `*` als hele kant is elk pad.
+- `geheim <pad>` maakt een veld van `host_state`, `player_states` of `data.json` geheim.
+- `#` begint een opmerking, behalve tussen aanhalingstekens in een sleutel zoals `["a#b"]`.
+- Na een wijziging leest `me dev` het bestand opnieuw, zonder de stoelen te herladen. Een fout erin zie je net als een fout in het manifest.
+
+### Slechte wifi nabootsen
+
+Een avond met haperende wifi test je met één schakelaar: **Chaos** rechtsboven in het overzicht. Elke stoel krijgt dan een paar kleine knoppen onder zijn naam:
+
+| Knop | Bij | Wat er gebeurt |
+| --- | --- | --- |
+| **Op slot** | elke stoel | De verbinding valt meteen weg, zonder `closed`-bericht. Twintig seconden lang wacht een nieuwe verbinding van die stoel; daarna gaat ze door en is de stoel vanzelf terug. Het overzicht telt af (*Offline, nog 14 s.*) en de pagina is zolang niet te bedienen. Nog eens drukken haalt hem meteen van slot. |
+| **Stil** | elke stoel | De verbinding blijft open, maar twintig seconden lang gaat er niets heen of terug, ook geen ping. De spelleider ziet de stoel dus nog als verbonden. Daarna komt wat bleef hangen alsnog aan, in volgorde. |
+| **Vertraging** | elke stoel | Elk bericht van en naar die stoel komt 800 ms later aan, per richting, in dezelfde volgorde. Aan en uit. |
+| **Dubbele actie** | spelers | De volgende actie komt twee keer aan, als een tweede tik: de kopie heeft een eigen `request_id` en, als de actie er een had, een eigen `action_id`. De client krijgt twee acks. De engine ontdubbelt acties voor een browserhost niet, dus je host moet dit zelf aankunnen. Ontdubbel niet op `request_id`: dat is een teller per client, die na een herlaad opnieuw begint en bij twee spelers gelijk kan zijn. |
+| **Verversen** | spelleider | Het tabblad van de spelleider ververst en haalt de sessie uit de browser, zoals bij F5. |
+| **Vertrekken** | spelers | De speler verlaat de kamer, ook midden in het spel, zoals met `leave`. |
+
+**Op slot** en **Stil** zijn twee kanten van een telefoon die op slot gaat. Valt de verbinding weg, dan merkt de engine dat meteen. Blijft ze half open, dan merkt de echte engine een stille telefoon pas na 45 tot 60 seconden, als de heartbeat het opgeeft; tot dan ziet je host de speler als verbonden. Met **Stil** test je dat tweede geval.
+
+Het gebeurt op de websocket van die stoel, in een eigen laag tussen de stoel en de nagebootste engine (`src/dev/chaos.mjs`); de engine merkt er niets van. Een stoel is zijn sessie, dus ook een stoel in een eigen tabblad of een telefoon met `--lan` doet mee. Acties via de HTTP-API (`POST /api/v1/rooms/CODE/actions`) gaan er niet doorheen. De terminal zegt wat er gebeurt en wanneer een stoel weer verbonden is. Na elke storing werkt de stoel weer gewoon, en **Chaos** uit zet alles terug zonder `me dev` opnieuw te starten. Een speler die vertrok (ook via je spel) haal je in de lobby terug met **Weer laten meedoen** op zijn plek; tijdens het spel kan dat alleen als later aansluiten aan staat, en anders na **Nieuwe kamer**. Een telefoon die vertrok, doet opnieuw mee via de aanmeldpagina.
+
+Met Chaos aan staan onder de balk ook de budgetmeters van de kamer: de state tegen 64 KiB (`public_state`, `host_state` en `player_states` samen, zoals de engine telt) en de realtime-berichten per seconde tegen 60, van de drukste verbinding. Die meting loopt altijd, maar met Chaos uit blijft het overzicht stil. Weigert de engine een `set_state` met `state_too_large`, of stuurt een verbinding meer dan 60 realtime-berichten in één seconde, dan waarschuwt de terminal één keer per soort per kamer en verschijnen de meters ook met Chaos uit:
+
+```
+Kamer HWKRTZ: Dani stuurde meer dan 60 realtime-berichten in één seconde. De engine staat 60 per seconde per verbinding toe; bij aanhoudend verkeer daarboven raakt de buffer van 120 leeg en gooit hij berichten weg (rt.throttled).
+```
+
+Een script doet hetzelfde met `POST /__me/chaos` op het overzicht, bijvoorbeeld `{"kind":"switch","on":true}` en dan `{"kind":"lock","seat":"player-1","ms":1500}`. `seat` is `host`, `display` of `player-1`, `player-2` … in de volgorde van het overzicht. `kind` is `lock`, `silence`, `delay`, `double`, `leave` of `refresh`, met `on` (`true` of `false`) voor aan of uit; `ms` (een geheel getal van 100 tot 120000) kiest bij `lock` en `silence` een andere duur. `refresh` meldt alleen dat de spelleider ververst; herladen doet het overzicht. Weer laten meedoen is `POST /__me/rejoin` met `{"seat":"player-1"}`, ook met Chaos uit. Het antwoord is steeds de stand van het overzicht, zoals `GET /__me/state`.
 
 ### Afbeeldingen in een eigen set
 

@@ -163,6 +163,11 @@ var joinRoom = (code, name) => new ApiClient().joinRoom(code, name);
 
 // src/client.ts
 var transientReasons = /* @__PURE__ */ new Set(["host_lagged", "heartbeat_timeout", "rate_limit", "server_shutdown"]);
+var transientRefusals = /* @__PURE__ */ new Set(["auth_timeout", "internal_error"]);
+var PROBE_TIMEOUT = 4e3;
+var PROBE_MAX = 15e3;
+var REFUSALS_REPORTED = 5;
+var features = ["presence", "dedupe"];
 var actionSequence = 0;
 var senderOf = (from) => typeof from === "string" ? from : from.role === "player" ? String(from.player_id ?? "") : from.role;
 var fromOf = (value) => {
@@ -325,6 +330,186 @@ var RealtimeChannel = class {
     this.values = /* @__PURE__ */ new Map();
   }
 };
+var CLOCK_BURST = 5;
+var CLOCK_WINDOW = 8;
+var CLOCK_INTERVAL = 3e4;
+var CLOCK_SLACK = 25;
+var CLOCK_JUMP = 1e3;
+var CLOCK_SLOW = 5e3;
+var monotonic = () => globalThis.performance?.now?.() ?? Date.now();
+var ServerClock = class {
+  constructor(link) {
+    this.link = link;
+  }
+  link;
+  /** Wall time at monotonic zero, fixed when the client is made. */
+  origin = Date.now() - monotonic();
+  best = null;
+  wanted = false;
+  samples = [];
+  count = 0;
+  serial = 0;
+  outstanding;
+  timer;
+  listening = false;
+  onVisible = () => {
+    if (globalThis.document?.visibilityState !== "hidden") this.again();
+  };
+  base() {
+    return this.origin + monotonic();
+  }
+  // Reading the clock in any way starts the measurement.
+  get offset() {
+    this.want();
+    return this.best ? Math.round(this.base() + this.best.offset - Date.now()) || 0 : 0;
+  }
+  get rtt() {
+    this.want();
+    return this.best?.rtt ?? null;
+  }
+  get synced() {
+    return this.rtt !== null;
+  }
+  now() {
+    this.want();
+    this.watch();
+    return this.best ? Math.round(this.base() + this.best.offset) : Date.now();
+  }
+  remaining(deadline) {
+    return Math.max(0, deadline - this.now());
+  }
+  /** Start measuring now or at the next connection; nothing is sent before a game needs the clock. */
+  want() {
+    if (this.wanted) return;
+    this.wanted = true;
+    this.listen();
+    if (this.link.connected()) this.ping();
+  }
+  connected() {
+    this.stop();
+    this.samples = [];
+    this.count = 0;
+    if (this.wanted) {
+      this.listen();
+      this.ping();
+    }
+  }
+  stop() {
+    clearTimeout(this.timer);
+    this.timer = void 0;
+    this.outstanding = void 0;
+  }
+  /** The client closed: stop listening to the page as well. */
+  release() {
+    this.stop();
+    if (!this.listening) return;
+    this.listening = false;
+    globalThis.document?.removeEventListener?.("visibilitychange", this.onVisible);
+    globalThis.removeEventListener?.("pageshow", this.onVisible);
+  }
+  listen() {
+    if (this.listening || !globalThis.document?.addEventListener) return;
+    this.listening = true;
+    globalThis.document.addEventListener("visibilitychange", this.onVisible);
+    globalThis.addEventListener?.("pageshow", this.onVisible);
+  }
+  /** The page is back, or a clock jumped: measure again right away (never from inside `now()` itself), a full burst. */
+  again() {
+    this.watch();
+    this.count = 0;
+    this.later(1);
+  }
+  /** When the wall and monotonic clocks drifted apart since the best sample, follow the wall clock and start over. */
+  watch() {
+    const best = this.best;
+    if (!best) return;
+    const wall = Date.now();
+    const mono = monotonic();
+    const drift = wall - best.wall - (mono - best.mono);
+    if (Math.abs(drift) <= CLOCK_JUMP) return;
+    this.best = { ...best, offset: best.offset + drift, wall, mono };
+    this.samples = [];
+    if (this.wanted && this.link.connected()) this.again();
+  }
+  /** Handles the ack or error of one of its own pings; returns false for anything else. */
+  receive(message) {
+    if (message.type !== "ack" && message.type !== "error" || typeof message.request_id !== "string" || !message.request_id.startsWith("clock-")) return false;
+    const sent = this.outstanding;
+    if (!sent || sent.id !== message.request_id) return true;
+    this.outstanding = void 0;
+    if (message.type === "ack") this.link.measured?.(Math.max(0, monotonic() - sent.mono));
+    const ts = Number(message.ts);
+    if (message.type !== "ack") this.later(CLOCK_INTERVAL);
+    else if (!Number.isFinite(ts) || ts <= 0) return true;
+    else {
+      const mono = monotonic();
+      const rtt = Math.max(0, mono - sent.mono);
+      if (rtt > CLOCK_SLOW) {
+        this.later(1e3);
+        return true;
+      }
+      this.watch();
+      const sample = { offset: ts - (this.origin + sent.mono + rtt / 2), rtt, wall: Date.now(), mono };
+      const best = this.best;
+      if (best && this.samples.length && Math.abs(sample.offset - best.offset) > (sample.rtt + best.rtt) / 2 + CLOCK_SLACK) this.samples = [];
+      this.samples.push(sample);
+      if (this.samples.length > CLOCK_WINDOW) this.samples.shift();
+      this.best = this.samples.reduce((a, b) => b.rtt < a.rtt ? b : a);
+      this.later(++this.count < CLOCK_BURST ? 0 : CLOCK_INTERVAL);
+    }
+    return true;
+  }
+  later(wait) {
+    clearTimeout(this.timer);
+    this.timer = wait ? setTimeout(() => this.ping(), wait) : void 0;
+    if (!wait) this.ping();
+  }
+  ping() {
+    if (this.outstanding || !this.link.connected()) return;
+    const id = `clock-${++this.serial}`;
+    const sent = { id, mono: monotonic() };
+    if (this.link.send({ type: "ping", request_id: id })) this.outstanding = sent;
+  }
+};
+var RoomTimers = class {
+  constructor(host) {
+    this.host = host;
+  }
+  host;
+  set(id, ms, data = null) {
+    if (!Number.isFinite(ms)) return Promise.reject(new MiniEngineError("ms must be a finite number.", "invalid_request"));
+    return this.host.request("timer.set", { id, ms: Math.round(ms), data });
+  }
+  clear(id) {
+    return this.host.request("timer.clear", { id });
+  }
+  get(id) {
+    return this.host.timer(id);
+  }
+  remaining(id) {
+    const timer = this.host.timer(id);
+    return timer ? this.host.clock.remaining(timer.deadline) : void 0;
+  }
+};
+function withPresence(room, frame) {
+  const updates = /* @__PURE__ */ new Map();
+  for (const item of Array.isArray(frame.players) ? frame.players : []) {
+    if (item && typeof item === "object") updates.set(String(item.id), item);
+  }
+  return {
+    ...room,
+    host_connected: typeof frame.host_connected === "boolean" ? frame.host_connected : room.host_connected,
+    players: room.players.map((player) => {
+      const update = updates.get(player.id);
+      if (!update) return player;
+      return {
+        ...player,
+        connected: typeof update.connected === "boolean" ? update.connected : player.connected,
+        ready: typeof update.ready === "boolean" ? update.ready : player.ready
+      };
+    })
+  };
+}
 function listen(map, name, fn) {
   if (!map.has(name)) map.set(name, /* @__PURE__ */ new Set());
   map.get(name).add(fn);
@@ -343,7 +528,15 @@ var MiniEngine = class {
   pending = /* @__PURE__ */ new Map();
   /** Ephemeral events and values for this room. */
   realtime;
+  /** Room timers: the host sets them, every role counts down to them (engine 0.10+). */
+  timers;
+  /** The server's clock on this device (engine 0.10+). Reading it starts the measurement: a few pings per connection, then one every 30 s. */
+  clock;
   live;
+  // True private fields: a game may put properties of its own on the client, such as `client.fired`.
+  #sync;
+  /** `timer.fired` this client already passed on, as `id`␀`deadline`: the engine repeats one until it is confirmed. */
+  #fired = /* @__PURE__ */ new Set();
   options;
   listeners = /* @__PURE__ */ new Map();
   waiters = /* @__PURE__ */ new Set();
@@ -353,6 +546,26 @@ var MiniEngine = class {
   stopped = true;
   retry;
   cooldown = 0;
+  /** A reconnect waits at least until then, also when the page comes back into view (the cooldown after `rate_limit`). */
+  #earliest = 0;
+  #listening = false;
+  /** Back in view with an open connection: the deadline of the ping that has to come back, and that ping. */
+  #probe;
+  #probing;
+  /** The last round trip measured on the connection: `auth` to the first snapshot, a clock ping or a probe. */
+  #rtt;
+  #authSent;
+  /** Transient refusals since the last connection that got its snapshot. */
+  #refusals = 0;
+  /** Back in view, such as a phone that was unlocked: connect now instead of waiting out the backoff, or check an open connection. */
+  #onVisible = () => {
+    if (globalThis.document?.visibilityState === "hidden") return this.#unprobe();
+    if (this.stopped) return;
+    if (this.socket) return this.#check(this.socket);
+    if (Date.now() < this.#earliest) return;
+    clearTimeout(this.retry);
+    this.open();
+  };
   constructor(options) {
     this.options = options;
     this.code = normalizeCode(options.code);
@@ -362,6 +575,14 @@ var MiniEngine = class {
       self: () => this.connected && this.room ? { role: this.room.you.role, player_id: this.room.you.player_id ?? null } : null
     }, Math.max(0, options.realtime?.setInterval ?? 33));
     this.realtime = this.live;
+    this.#sync = new ServerClock({ send: (frame) => this.sendRealtime(frame), connected: () => this.connected && this.socket?.readyState === 1, measured: (rtt) => {
+      this.#rtt = rtt;
+    } });
+    this.clock = this.#sync;
+    this.timers = new RoomTimers({ request: (type, payload) => this.request(type, payload), timer: (id) => {
+      const timers = this.room?.timers;
+      return timers && Object.hasOwn(timers, id) ? timers[id] : void 0;
+    }, clock: this.#sync });
   }
   on(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, /* @__PURE__ */ new Set());
@@ -390,8 +611,48 @@ var MiniEngine = class {
     if (!this.stopped) return this;
     this.stopped = false;
     this.attempt = 0;
+    this.#listen(true);
     this.open();
     return this;
+  }
+  #listen(on) {
+    if (on === this.#listening) return;
+    this.#listening = on;
+    if (on) {
+      globalThis.document?.addEventListener?.("visibilitychange", this.#onVisible);
+      globalThis.addEventListener?.("pageshow", this.#onVisible);
+    } else {
+      this.#unprobe();
+      globalThis.document?.removeEventListener?.("visibilitychange", this.#onVisible);
+      globalThis.removeEventListener?.("pageshow", this.#onVisible);
+    }
+  }
+  /** A connection can look open after a phone was locked and still be dead: a ping has to come back in time. */
+  #check(socket) {
+    if (this.#probe !== void 0 || !this.connected || socket.readyState !== 1) return;
+    const id = `alive-${++this.serial}`;
+    if (!this.sendRealtime({ type: "ping", request_id: id })) return;
+    this.#probing = { id, mono: monotonic() };
+    const wait = Math.min(PROBE_MAX, Math.max(PROBE_TIMEOUT, 3 * (this.#rtt ?? 0)));
+    this.#probe = setTimeout(() => {
+      this.#probe = void 0;
+      if (this.socket !== socket || this.stopped) return;
+      socket.close();
+      this.#lost(socket);
+      this.#onVisible();
+    }, wait);
+  }
+  /** Something came in on the connection, or the page went out of view before the answer could come. */
+  #unprobe() {
+    clearTimeout(this.#probe);
+    this.#probe = void 0;
+  }
+  /** The ack of an `alive-` ping: a round trip measured on this connection. Nothing for the game. */
+  #probed(message) {
+    if (message.type !== "ack" || typeof message.request_id !== "string" || !message.request_id.startsWith("alive-")) return false;
+    if (message.request_id === this.#probing?.id) this.#rtt = monotonic() - this.#probing.mono;
+    this.#probing = void 0;
+    return true;
   }
   /** Explicitly reconnect; saved room state is retained until a fresh snapshot arrives. */
   resume() {
@@ -399,7 +660,7 @@ var MiniEngine = class {
   }
   open() {
     if (this.stopped) return;
-    this.emit("status", this.attempt ? "reconnecting" : "connecting");
+    if (!this.attempt) this.emit("status", "connecting");
     let socket;
     try {
       const base = this.options.baseUrl || globalThis.location?.origin || (globalThis.location?.host ? `${globalThis.location.protocol}//${globalThis.location.host}` : "");
@@ -415,10 +676,13 @@ var MiniEngine = class {
     }
     this.socket = socket;
     socket.onopen = () => {
-      if (this.socket === socket && !this.stopped) socket.send(JSON.stringify({ type: "auth", token: this.token }));
+      if (this.socket !== socket || this.stopped) return;
+      this.#authSent = monotonic();
+      socket.send(JSON.stringify({ type: "auth", token: this.token, features }));
     };
     socket.onmessage = (event) => {
       if (this.socket !== socket || this.stopped) return;
+      this.#unprobe();
       let message;
       try {
         message = JSON.parse(event.data);
@@ -426,12 +690,25 @@ var MiniEngine = class {
         return;
       }
       if (!message || typeof message !== "object") return;
+      if (this.#sync.receive(message) || this.#probed(message)) return;
+      if ((message.type === "ack" || message.type === "error") && typeof message.request_id === "string" && message.request_id.startsWith("timer-")) return;
       if (message.type === "snapshot" && message.room && typeof message.room === "object") {
         this.room = message.room;
         const wasConnected = this.connected;
         this.connected = true;
         this.attempt = 0;
+        if (!wasConnected) {
+          if (this.#authSent !== void 0) this.#rtt = monotonic() - this.#authSent;
+          this.#refusals = 0;
+          this.#sync.connected();
+        }
+        if (this.room.timers && Object.keys(this.room.timers).length) this.#sync.want();
         if (!wasConnected) this.emit("status", "connected");
+        this.emit("snapshot", this.room);
+      } else if (message.type === "presence" || message.type === "version") {
+        if (!this.connected || !this.room) return;
+        if (message.type === "version" && typeof message.version !== "number") return;
+        this.room = message.type === "presence" ? withPresence(this.room, message) : { ...this.room, version: message.version };
         this.emit("snapshot", this.room);
       } else if (message.type === "ack") {
         const pending = this.pending.get(String(message.request_id));
@@ -440,6 +717,12 @@ var MiniEngine = class {
           this.pending.delete(String(message.request_id));
           pending.resolve(message);
         }
+      } else if (message.type === "error" && !this.connected && !message.request_id && transientRefusals.has(String(message.error?.code))) {
+        if (++this.#refusals === REFUSALS_REPORTED) {
+          const body = message.error;
+          this.emit("error", new MiniEngineError(body.message || "Verbinden lukt nog niet.", body.code));
+        }
+        socket.close();
       } else if (message.type === "error") {
         const body = message.error;
         const error = new MiniEngineError(body?.message || "Verzoek mislukt.", body?.code);
@@ -461,6 +744,7 @@ var MiniEngine = class {
           this.emit("closed", reason);
         }
       } else if (message.type === "action") this.emit("action", message);
+      else if (message.type === "timer.fired") this.#timerFired({ id: String(message.id), deadline: Number(message.deadline) || 0, data: message.data ?? null });
       else if (message.type === "rt.throttled") this.emit("throttled", { dropped: Number(message.dropped) || 0 });
       else if (message.type === "achievement" && message.achievement && typeof message.achievement === "object") {
         this.emit("achievement", { player_id: String(message.player_id), achievement: message.achievement });
@@ -468,18 +752,36 @@ var MiniEngine = class {
     };
     socket.onerror = () => {
     };
-    socket.onclose = () => {
-      if (this.socket !== socket) return;
-      this.socket = void 0;
-      this.connected = false;
-      this.live.drop();
-      this.rejectPending(new MiniEngineError("Verbinding verbroken. Probeer opnieuw zodra je verbonden bent.", "disconnected"));
-      if (this.stopped) return;
-      this.emit("status", "reconnecting");
-      const delay = Math.max(this.cooldown, Math.min(15e3, (this.options.reconnectDelay ?? 500) * 2 ** Math.min(this.attempt++, 6)));
-      this.cooldown = 0;
-      this.retry = setTimeout(() => this.open(), delay + Math.random() * delay * 0.2);
-    };
+    socket.onclose = () => this.#lost(socket);
+  }
+  /** The connection went: reject what waits, and connect again after the backoff or as soon as the page is back in view. */
+  #lost(socket) {
+    if (this.socket !== socket) return;
+    this.socket = void 0;
+    this.connected = false;
+    this.#unprobe();
+    this.live.drop();
+    this.#sync.stop();
+    this.rejectPending(new MiniEngineError("Verbinding verbroken. Probeer opnieuw zodra je verbonden bent.", "disconnected"));
+    if (this.stopped) return;
+    this.emit("status", "reconnecting");
+    const delay = Math.max(this.cooldown, Math.min(15e3, (this.options.reconnectDelay ?? 500) * 2 ** Math.min(this.attempt++, 6)));
+    this.#earliest = Date.now() + this.cooldown;
+    this.cooldown = 0;
+    this.retry = setTimeout(() => this.open(), delay + Math.random() * delay * 0.2);
+  }
+  /** At least once from the engine, at most once per client to the game; then confirmed, also a repeat. */
+  #timerFired(fired) {
+    const key = `${fired.id}\0${fired.deadline}`;
+    if (!this.#fired.has(key)) {
+      this.#fired.add(key);
+      if (this.#fired.size > 1024) {
+        const oldest = this.#fired.values().next().value;
+        if (oldest !== void 0) this.#fired.delete(oldest);
+      }
+      this.emit("timer", fired);
+    }
+    this.sendRealtime({ type: "timer.ack", id: fired.id, deadline: fired.deadline, request_id: `timer-${++this.serial}` });
   }
   rejectPending(error) {
     for (const pending of this.pending.values()) {
@@ -575,6 +877,8 @@ var MiniEngine = class {
     const error = new MiniEngineError("Verbinding gesloten.", "closed");
     this.rejectPending(error);
     this.live.clear();
+    this.#sync.release();
+    this.#listen(false);
     for (const fail of [...this.waiters]) fail(error);
     const socket = this.socket;
     this.socket = void 0;
@@ -599,11 +903,666 @@ function loadSession(code, role, storage = globalThis.sessionStorage) {
 function removeSession(code, role, storage = globalThis.sessionStorage) {
   storage.removeItem(sessionKey(code, role));
 }
+
+// src/game.ts
+var GameRejection = class extends Error {
+  reason;
+  action;
+  details;
+  constructor(reason, { action = "", details = null } = {}) {
+    super(`${action ? `${action}: ` : ""}${reason}`);
+    this.name = "GameRejection";
+    this.reason = reason;
+    this.action = action;
+    this.details = details;
+  }
+};
+var MAX_STATE_BYTES = 65536;
+var MAX_REALTIME_BYTES = 2048;
+var HOOKS = ["join", "leave", "settings", "timer"];
+var NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+var REJECTED = "me:reject";
+var checked = /* @__PURE__ */ new WeakSet();
+var isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var toError = (error) => error instanceof Error ? error : new Error(String(error));
+var byteLength = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
+function json(value, path, depth = 0) {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (depth > 64) throw new TypeError(`${path} is nested more than 64 levels deep.`);
+  if (Array.isArray(value)) return value.map((item, index) => {
+    if (item === void 0) throw new TypeError(`${path}[${index}] is undefined; use null.`);
+    return json(item, `${path}[${index}]`, depth + 1);
+  });
+  if (isObject(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    return Object.fromEntries(Object.keys(value).sort().filter((key) => value[key] !== void 0).map((key) => [key, json(value[key], `${path}.${key}`, depth + 1)]));
+  }
+  const kind = typeof value === "object" ? value.constructor?.name ?? "object" : String(value);
+  throw new TypeError(`${path} is ${kind}: state holds only plain objects, arrays, strings, finite numbers, booleans and null.`);
+}
+function same(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => same(item, b[index]));
+  if (!isObject(a) || !isObject(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && same(a[key], b[key]));
+}
+function freeze(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const item of Object.values(value)) freeze(item);
+  }
+  return value;
+}
+var dataOf = (value) => isObject(value) ? json(value, "data") : {};
+function draw(rng) {
+  const [a = 0, b = 0, c = 0, d = 0] = rng;
+  const t = (a + b | 0) + d | 0;
+  rng[0] = (b ^ b >>> 9) >>> 0;
+  rng[1] = c + (c << 3) >>> 0;
+  rng[2] = ((c << 21 | c >>> 11) + t | 0) >>> 0;
+  rng[3] = d + 1 >>> 0;
+  return (t >>> 0) / 4294967296;
+}
+function seedOf(seed) {
+  let rng;
+  if (Array.isArray(seed)) rng = seed.map((word) => word >>> 0);
+  else {
+    const text = String(seed);
+    let [h1, h2, h3, h4] = [1779033703, 3144134277, 1013904242, 2773480762];
+    for (let i = 0; i < text.length; i++) {
+      const k = text.charCodeAt(i);
+      h1 = h2 ^ Math.imul(h1 ^ k, 597399067);
+      h2 = h3 ^ Math.imul(h2 ^ k, 2869860233);
+      h3 = h4 ^ Math.imul(h3 ^ k, 951274213);
+      h4 = h1 ^ Math.imul(h4 ^ k, 2716044179);
+    }
+    rng = [h1, h2, h3, h4].map((word) => word >>> 0);
+  }
+  for (let i = 0; i < 15; i++) draw(rng);
+  return rng;
+}
+function randomWords() {
+  const words = new Uint32Array(4);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(words);
+  else for (let i = 0; i < 4; i++) words[i] = Math.floor(Math.random() * 4294967296);
+  return [...words];
+}
+var randomToken = () => randomWords().map((word) => word.toString(36)).join("");
+function decode(value) {
+  if (!isObject(value) || value.me !== 1 || !Array.isArray(value.rng) || value.rng.length !== 4 || typeof value.seq !== "number") return null;
+  if (!Array.isArray(value.seats) || !isObject(value.timers)) return null;
+  const stored = value;
+  return { ...stored, token: typeof stored.token === "string" ? stored.token : "", effects: Array.isArray(stored.effects) ? stored.effects : [] };
+}
+function context(env, work, action, actor) {
+  return Object.freeze({
+    players: env.players,
+    hostPlayerId: env.hostPlayerId,
+    settings: env.settings,
+    gameData: env.gameData,
+    set: env.set,
+    now: env.now,
+    actor,
+    random: () => draw(work.rng),
+    shuffle(items) {
+      const list = [...items];
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(draw(work.rng) * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      return list;
+    },
+    reject(reason, details = null) {
+      throw new GameRejection(String(reason), { action, details: json(details, "details") });
+    },
+    timer(id, ms, data = null) {
+      if (typeof id !== "string" || !NAME.test(id)) throw new TypeError(`ctx.timer: id "${id}" must be 1\u201364 of A\u2013Z a\u2013z 0\u20139 _ . -`);
+      if (typeof ms !== "number" || !Number.isFinite(ms)) throw new TypeError(`ctx.timer: ${id} needs a number of ms.`);
+      const at = env.now + Math.max(0, Math.round(ms));
+      work.timers[id] = { at, data: json(data, `timer ${id}`) };
+      return at;
+    },
+    clearTimer(id) {
+      delete work.timers[id];
+    },
+    award(playerId, achievementId) {
+      work.effects.push({ type: "award", player_id: String(playerId), achievement_id: String(achievementId) });
+    },
+    finish() {
+      if (!work.effects.some((effect) => effect.type === "finish")) work.effects.push({ type: "finish" });
+    }
+  });
+}
+function apply(env, work, action, actor, call2) {
+  const saved = { rng: [...work.rng], timers: { ...work.timers }, effects: work.effects.length };
+  try {
+    const draft = json(work.state, "state");
+    const result = call2(draft, context(env, work, action, actor));
+    work.state = json(result === void 0 ? draft : result, "state");
+    return { rejection: null, fault: null };
+  } catch (error) {
+    Object.assign(work, { rng: saved.rng, timers: saved.timers, effects: work.effects.slice(0, saved.effects) });
+    return error instanceof GameRejection ? { rejection: error, fault: null } : { rejection: null, fault: toError(error) };
+  }
+}
+function play(def, stored, env, step) {
+  const seats = env.players.map((player) => player.id);
+  const faults = [];
+  if (step.kind === "setup") {
+    const work2 = { state: null, rng: [...step.seed], timers: {}, effects: [] };
+    const result = apply(env, work2, "setup", null, (_draft, ctx) => {
+      const first = def.setup(ctx);
+      if (first === void 0) throw new TypeError("setup(ctx) returned nothing; return the first state.");
+      return first;
+    });
+    if (result.fault) faults.push(result.fault);
+    const failed = result.rejection ?? (result.fault ? new GameRejection("error", { action: "setup" }) : null);
+    const effects2 = failed ? [] : work2.effects.map((effect, index) => ({ ...effect, id: `1.${index}` }));
+    const next2 = { me: 1, state: work2.state, rng: work2.rng, seq: 1, token: "", seats, settings: json(env.settings, "settings"), timers: work2.timers, effects: effects2 };
+    return { stored: next2, effects: effects2, changed: !failed, rejection: failed, faults };
+  }
+  if (!stored) throw new Error("This room has no game state yet.");
+  const work = { state: stored.state, rng: [...stored.rng], timers: { ...stored.timers }, effects: [] };
+  const on = def.on ?? {};
+  const hook = (action, actor, call2) => {
+    const { fault } = apply(env, work, action, actor, call2);
+    if (fault) faults.push(fault);
+  };
+  for (const id of stored.seats) if (!seats.includes(id) && on.leave) hook("leave", id, (draft, ctx) => on.leave(draft, ctx));
+  for (const id of seats) if (!stored.seats.includes(id) && on.join) hook("join", id, (draft, ctx) => on.join(draft, ctx));
+  if (!same(stored.settings, env.settings) && on.settings) hook("settings", null, (draft, ctx) => on.settings(draft, ctx));
+  let rejection = null;
+  if (step.kind === "action" || step.kind === "command") {
+    const rules = (step.kind === "action" ? def.actions : def.commands) ?? {};
+    const rule = Object.hasOwn(rules, step.name) && typeof rules[step.name] === "function" ? rules[step.name] : null;
+    if (!rule) rejection = new GameRejection("unknown_action", { action: step.name });
+    else if (step.kind === "action" && !seats.includes(step.actor ?? "")) rejection = new GameRejection("not_a_player", { action: step.name });
+    else {
+      const result = apply(env, work, step.name, step.actor, (draft, ctx) => rule(draft, step.data, ctx));
+      if (result.fault) faults.push(result.fault);
+      rejection = result.rejection ?? (result.fault ? new GameRejection("error", { action: step.name }) : null);
+    }
+  } else if (step.kind === "timer") {
+    const due = Object.entries(work.timers).filter(([, timer]) => timer.at <= env.now).sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1))[0];
+    if (due) {
+      const [id, timer] = due;
+      delete work.timers[id];
+      if (on.timer) hook(id, null, (draft, ctx) => on.timer(draft, { id, data: timer.data }, ctx));
+    }
+  }
+  const seq = stored.seq + 1;
+  const effects = work.effects.map((effect, index) => ({ ...effect, id: `${seq}.${index}` }));
+  const next = { me: 1, state: work.state, rng: work.rng, seq, token: "", seats, settings: json(env.settings, "settings"), timers: work.timers, effects: effects.length ? effects : stored.effects };
+  const bare = (value) => ({ ...value, seq: 0, token: "" });
+  const changed = effects.length > 0 || !same(bare(stored), bare(next));
+  return { stored: changed ? next : stored, effects, changed, rejection, faults };
+}
+function project(def, stored, env, previous) {
+  const faults = [];
+  const state = freeze(json(stored.state, "state"));
+  const view = def.view;
+  const ctx = { players: env.players, hostPlayerId: env.hostPlayerId, settings: env.settings, gameData: env.gameData, set: env.set, now: env.now };
+  let public_state;
+  try {
+    public_state = json(view.public(state, ctx), "public view");
+  } catch (error) {
+    faults.push(toError(error));
+    public_state = json(previous?.public_state ?? {}, "public_state");
+  }
+  const player_states = {};
+  for (const player of env.players) {
+    try {
+      const own = view.player?.(state, player.id, ctx);
+      if (own !== void 0) player_states[player.id] = json(own, `view of ${player.id}`);
+    } catch (error) {
+      faults.push(toError(error));
+      const kept = previous?.player_states?.[player.id];
+      if (kept !== void 0) player_states[player.id] = json(kept, `player_states.${player.id}`);
+    }
+  }
+  return { layers: { public_state, host_state: stored, player_states }, faults };
+}
+var bytes = (update) => byteLength({ public: update.public_state, host: update.host_state ?? null, players: update.player_states ?? {} });
+function defineGame(definition) {
+  if (!isObject(definition)) throw new TypeError("defineGame needs an object: { setup, actions, view }.");
+  if (checked.has(definition)) return definition;
+  const fail = (message) => {
+    throw new TypeError(`defineGame: ${message}`);
+  };
+  const known = ["gameData", "setup", "actions", "commands", "view", "on"];
+  for (const key of Object.keys(definition)) if (!known.includes(key)) fail(`unknown field "${key}"; use ${known.join(", ")}.`);
+  if (typeof definition.setup !== "function") fail("setup(ctx) is missing; it returns the first state.");
+  if (typeof definition.view?.public !== "function") fail("view.public(state) is missing; it decides what everyone sees. Write public: state => state to make all of it public.");
+  if (definition.gameData !== void 0 && typeof definition.gameData !== "function") fail("gameData must be a function (raw) => data.");
+  const group = (name, value, names) => {
+    if (value === void 0) return;
+    if (!isObject(value)) fail(`${name} must be an object of functions.`);
+    for (const [key, rule] of Object.entries(value)) {
+      if (names ? !names.includes(key) : !NAME.test(key)) fail(`${name}.${key}: ${names ? `use ${names.join(", ")}` : "names are 1\u201364 of A\u2013Z a\u2013z 0\u20139 _ . -"}.`);
+      if (typeof rule !== "function") fail(`${name}.${key} must be a function.`);
+    }
+  };
+  group("actions", definition.actions, null);
+  group("commands", definition.commands, null);
+  group("view", definition.view, ["public", "player"]);
+  group("on", definition.on, HOOKS);
+  checked.add(definition);
+  return definition;
+}
+var UNSURE = /* @__PURE__ */ new Set(["disconnected", "not_connected", "request_timeout", "closed"]);
+var RETRY = /* @__PURE__ */ new Set(["version_conflict", "invalid_request", ...UNSURE]);
+var QUIET_AWARDS = /* @__PURE__ */ new Set(["not_eligible", "rate_limit"]);
+var codeOf = (error) => String(error?.code ?? "");
+function runGame(client, definition, options = {}) {
+  const def = defineGame(definition);
+  const now = options.now ?? (() => Date.now());
+  const report = (error) => (options.onError ?? ((e) => console.error(e)))(toError(error));
+  const listeners = /* @__PURE__ */ new Set();
+  const tell = (rejection) => {
+    for (const fn of [...listeners]) {
+      try {
+        fn(rejection);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  };
+  const send = (playerId, rejection) => {
+    const reason = rejection.reason.slice(0, 64);
+    let payload = { action: rejection.action.slice(0, 64), reason, details: rejection.details };
+    if (byteLength(payload) > MAX_REALTIME_BYTES) payload = { ...payload, details: null };
+    client.realtime.emit(REJECTED, payload, { to: [playerId] });
+  };
+  const refuse = (asker, rejection) => {
+    if (asker === "page") tell(rejection);
+    else if (asker) send(asker.player, rejection);
+  };
+  let queue = Promise.resolve();
+  const enqueue = (task) => {
+    const run = queue.then(task);
+    queue = run.catch(report);
+    return run;
+  };
+  let loaded = null;
+  const gameData = () => {
+    if (!def.gameData) return Promise.resolve(null);
+    loaded ??= Promise.resolve().then(() => options.loadGameData?.() ?? new ApiClient().gameData(client.code, client.token)).then((raw) => def.gameData(raw, { set: client.room?.set ? { ...client.room.set } : null })).catch((error) => {
+      loaded = null;
+      throw error;
+    });
+    return loaded;
+  };
+  let timer;
+  let syncing = false;
+  let stopped = false;
+  const isHost = () => client.room?.you.role === "host";
+  const arm = (stored) => {
+    clearTimeout(timer);
+    timer = void 0;
+    const due = stored ? Math.min(...Object.values(stored.timers).map((entry) => entry.at)) : Infinity;
+    if (stopped || !Number.isFinite(due)) return;
+    timer = setTimeout(() => enqueue(() => step({ kind: "timer" })), Math.min(2147483647, Math.max(0, due - now())));
+  };
+  const done = /* @__PURE__ */ new Set();
+  const runEffects = async () => {
+    const room = client.room;
+    const stored = decode(room?.host_state);
+    if (stopped || !room || room.status !== "running" || !stored) return;
+    for (const effect of stored.effects) {
+      const key = `${room.round_id ?? ""}:${effect.id}`;
+      if (stopped || done.has(key)) continue;
+      done.add(key);
+      if (effect.type === "finish") {
+        if (client.room?.status !== "running") continue;
+        await client.lifecycle("finished").catch((error) => {
+          if (UNSURE.has(codeOf(error))) done.delete(key);
+          else report(error);
+        });
+      } else if (client.room?.players.find((player) => player.id === effect.player_id)?.account_id) {
+        client.award(effect.player_id, effect.achievement_id).catch((error) => {
+          if (UNSURE.has(codeOf(error))) done.delete(key);
+          else if (!QUIET_AWARDS.has(codeOf(error))) report(error);
+        });
+      }
+    }
+  };
+  const viewFaults = /* @__PURE__ */ new Set();
+  const settle = ({ outcome, views }) => {
+    outcome.faults.forEach(report);
+    for (const fault of views) {
+      const key = `${fault.name}: ${fault.message}`;
+      if (!viewFaults.has(key)) {
+        viewFaults.add(key);
+        report(fault);
+      }
+    }
+  };
+  async function step(input, asker = null) {
+    const named = input.kind === "action" || input.kind === "command";
+    const sent = /* @__PURE__ */ new Map();
+    for (let tries = 0; ; ) {
+      let data = null;
+      try {
+        if (client.room?.status === "running") data = await gameData();
+      } catch (error) {
+        report(error);
+        if (named) refuse(asker, new GameRejection("failed", { action: input.name }));
+        return;
+      }
+      const room = client.room;
+      if (stopped || !room || room.you.role !== "host") return;
+      if (room.status !== "running") {
+        arm(null);
+        if (named) refuse(asker, new GameRejection("not_running", { action: input.name }));
+        return;
+      }
+      const stored = decode(room.host_state);
+      const setup = !stored;
+      let outcome;
+      let env;
+      try {
+        env = {
+          players: freeze(room.players.map((player) => ({ ...player }))),
+          hostPlayerId: room.host_player_id ?? null,
+          settings: freeze(json(room.settings, "settings")),
+          gameData: data,
+          set: room.set ? freeze({ ...room.set }) : null,
+          now: now()
+        };
+        outcome = play(def, stored, env, setup ? { kind: "setup", seed: seedOf(randomWords()) } : input);
+      } catch (error) {
+        report(error);
+        if (named) refuse(asker, new GameRejection("error", { action: input.name }));
+        return;
+      }
+      if (setup && outcome.rejection) {
+        outcome.faults.forEach(report);
+        tell(outcome.rejection);
+        await client.lifecycle("finished").catch(report);
+        return;
+      }
+      if (!outcome.changed) {
+        outcome.faults.forEach(report);
+        if (outcome.rejection) refuse(asker, outcome.rejection);
+        await runEffects();
+        return arm(stored);
+      }
+      outcome.stored = { ...outcome.stored, token: randomToken() };
+      const { layers, faults: views } = project(def, outcome.stored, env, room);
+      const update = { expected_version: room.version, ...layers };
+      let attempt = { outcome, views };
+      if (bytes(update) > MAX_STATE_BYTES) {
+        settle(attempt);
+        report(new MiniEngineError(`De spelstand is groter dan 64 KiB (${bytes(update)} bytes).`, "state_too_large"));
+        if (named) refuse(asker, new GameRejection("error", { action: input.name }));
+        return;
+      }
+      sent.set(outcome.stored.token, attempt);
+      try {
+        await client.setState(update);
+      } catch (error) {
+        const code = codeOf(error);
+        const fresh = RETRY.has(code) && await client.waitForSnapshot((next) => next !== room, { timeout: UNSURE.has(code) ? 15e3 : 5e3 }).then(() => true, () => false);
+        const latest = decode(client.room?.host_state);
+        const landed = latest && sent.get(latest.token);
+        if (landed) attempt = landed;
+        else if (fresh && ++tries <= 3) continue;
+        else {
+          settle(attempt);
+          report(error);
+          if (named) refuse(asker, new GameRejection("failed", { action: input.name }));
+          return arm(latest);
+        }
+      }
+      settle(attempt);
+      outcome = attempt.outcome;
+      await runEffects();
+      if (setup) {
+        sent.clear();
+        tries = 0;
+        continue;
+      }
+      if (outcome.rejection) refuse(asker, outcome.rejection);
+      return arm(decode(client.room?.host_state) ?? outcome.stored);
+    }
+  }
+  const sync = () => {
+    if (syncing || stopped) return;
+    syncing = true;
+    void enqueue(() => {
+      syncing = false;
+      return step({ kind: "sync" });
+    });
+  };
+  const move = (kind, name, actor, raw, asker) => enqueue(() => {
+    let data;
+    try {
+      data = dataOf(raw);
+    } catch {
+      refuse(asker, new GameRejection("invalid_data", { action: name }));
+      return Promise.resolve();
+    }
+    return step({ kind, name, actor, data }, asker);
+  });
+  const offs = [
+    client.on("snapshot", (room) => {
+      if (room.you.role !== "host" || stopped) return;
+      if (room.status !== "running") return arm(null);
+      sync();
+    }),
+    client.on("action", (action) => {
+      if (!isHost() || stopped) return;
+      const player = String(action.player_id);
+      void move("action", String(action.name), player, action.data, { player });
+    }),
+    client.realtime.on(REJECTED, (data, from) => {
+      if (from.role !== "host" || !isObject(data)) return;
+      tell(new GameRejection(String(data.reason), { action: String(data.action ?? ""), details: data.details ?? null }));
+    })
+  ];
+  if (client.room?.you.role === "host" && client.room.status === "running") sync();
+  let copied = { from: void 0, state: null };
+  return {
+    act(name, data = {}) {
+      const room = client.room;
+      if (!room || room.you.role !== "host") return client.action(name, data).then(() => {
+      });
+      const own = room.you.player_id;
+      if (!own) {
+        tell(new GameRejection("no_seat", { action: name }));
+        return Promise.resolve();
+      }
+      return move("action", name, own, data, "page");
+    },
+    command(name, data = {}) {
+      if (!isHost()) return Promise.reject(new GameRejection("host_only", { action: name }));
+      return move("command", name, client.room?.you.player_id ?? null, data, "page");
+    },
+    onReject(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    get state() {
+      const stored = isHost() ? client.room?.host_state : void 0;
+      if (copied.from !== stored) copied = { from: stored, state: freeze(json(decode(stored)?.state ?? null, "state")) };
+      return copied.state;
+    },
+    privateState() {
+      const room = client.room;
+      if (!room) return null;
+      const own = room.you.role === "host" ? room.player_states?.[room.you.player_id ?? ""] : room.private_state;
+      return own ?? null;
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      for (const off of offs) off();
+      listeners.clear();
+    }
+  };
+}
+var seatOf = (player) => {
+  const base = typeof player === "string" ? { id: player } : player;
+  return { name: base.id, connected: true, ready: true, account_id: null, ...base };
+};
+function guarded(strict, run) {
+  if (!strict) return run();
+  const deny = (what, use) => () => {
+    throw new Error(`Rules are deterministic: use ${use} instead of ${what}.`);
+  };
+  const { random } = Math;
+  const RealDate = globalThis.Date;
+  const performance = globalThis.performance;
+  const ownNow = performance ? Object.getOwnPropertyDescriptor(performance, "now") : void 0;
+  Math.random = deny("Math.random()", "ctx.random()");
+  globalThis.Date = new Proxy(RealDate, {
+    construct: (target, args, newTarget) => args.length ? Reflect.construct(target, args, newTarget) : deny("new Date()", "ctx.now")(),
+    apply: deny("Date()", "ctx.now"),
+    get: (target, key, receiver) => key === "now" ? deny("Date.now()", "ctx.now") : Reflect.get(target, key, receiver)
+  });
+  try {
+    if (performance) Object.defineProperty(performance, "now", { value: deny("performance.now()", "ctx.now"), configurable: true, writable: true });
+  } catch {
+  }
+  try {
+    return run();
+  } finally {
+    Math.random = random;
+    globalThis.Date = RealDate;
+    try {
+      if (performance && ownNow) Object.defineProperty(performance, "now", ownNow);
+      else if (performance) Reflect.deleteProperty(performance, "now");
+    } catch {
+    }
+  }
+}
+function testGame(definition, options = {}) {
+  const def = defineGame(definition);
+  const strict = options.strict ?? true;
+  let players = (options.players ?? ["p1", "p2"]).map(seatOf);
+  const hostPlayerId = options.hostPlayerId ?? null;
+  if (hostPlayerId !== null && !players.some((player) => player.id === hostPlayerId)) throw new Error(`testGame: hostPlayerId ${hostPlayerId} is not one of the players.`);
+  let settings = freeze(json(options.settings ?? {}, "settings"));
+  const set = options.set ? freeze({ ...options.set }) : null;
+  const gameData = def.gameData ? guarded(strict, () => def.gameData(options.gameData ?? null, { set })) : null;
+  let now = options.now ?? 0;
+  let status = "lobby";
+  let stored = null;
+  const awards = [];
+  const env = () => ({ players: freeze(players.map((player) => ({ ...player }))), hostPlayerId, settings, gameData, set, now });
+  const published = () => {
+    if (!stored) throw new Error("testGame: call start() first.");
+    const { layers, faults } = guarded(strict, () => project(def, stored, env()));
+    if (faults[0]) throw faults[0];
+    if (strict && bytes(layers) > MAX_STATE_BYTES) throw new Error(`testGame: the published state is ${bytes(layers)} bytes; the engine allows ${MAX_STATE_BYTES}.`);
+    return layers;
+  };
+  const run = (step) => {
+    if (step.kind !== "setup" && status !== "running") {
+      throw new GameRejection("not_running", { action: step.kind === "action" || step.kind === "command" ? step.name : "" });
+    }
+    const outcome = guarded(strict, () => play(def, stored, env(), step));
+    if (step.kind === "setup" && outcome.rejection) {
+      status = "finished";
+      throw outcome.faults[0] ?? outcome.rejection;
+    }
+    if (outcome.changed) stored = outcome.stored;
+    for (const effect of outcome.effects) {
+      if (effect.type === "finish") status = "finished";
+      else awards.push({ player_id: effect.player_id, achievement_id: effect.achievement_id });
+    }
+    if (outcome.faults[0]) throw outcome.faults[0];
+    published();
+    if (outcome.rejection) throw outcome.rejection;
+    return stored.state;
+  };
+  const sync = () => status === "running" ? run({ kind: "sync" }) : stored?.state ?? null;
+  const move = (kind, name, actor, data) => {
+    let checked2;
+    try {
+      checked2 = dataOf(data);
+    } catch {
+      throw new GameRejection("invalid_data", { action: name });
+    }
+    return run({ kind, name, actor, data: checked2 });
+  };
+  return {
+    get status() {
+      return status;
+    },
+    get state() {
+      return stored?.state ?? null;
+    },
+    get now() {
+      return now;
+    },
+    get players() {
+      return freeze(players.map((player) => ({ ...player })));
+    },
+    get timers() {
+      return freeze(json(stored?.timers ?? {}, "timers"));
+    },
+    get awards() {
+      return [...awards];
+    },
+    start() {
+      if (status !== "lobby") throw new Error("testGame: the game already started.");
+      status = "running";
+      return run({ kind: "setup", seed: seedOf(options.seed ?? 1) });
+    },
+    act(playerId, name, data = {}) {
+      return move("action", name, playerId, data);
+    },
+    command(name, data = {}) {
+      return move("command", name, hostPlayerId, data);
+    },
+    advance(ms, { away = false } = {}) {
+      const until = now + ms;
+      if (away) now = until;
+      for (let fired = 0; status === "running" && stored; fired++) {
+        if (fired > 1e4) throw new Error("testGame: timers keep firing; does a timer restart itself with 0 ms?");
+        const due = Math.min(...Object.values(stored.timers).map((entry) => entry.at));
+        if (!(due <= until)) break;
+        now = Math.max(now, due);
+        run({ kind: "timer" });
+      }
+      now = until;
+      return stored?.state ?? null;
+    },
+    join(player) {
+      const seat = seatOf(player);
+      if (players.some((entry) => entry.id === seat.id)) throw new Error(`testGame: ${seat.id} already has a seat.`);
+      players = [...players, seat];
+      return sync();
+    },
+    leave(playerId) {
+      if (playerId === hostPlayerId) throw new Error("testGame: the host\u2019s own seat cannot leave.");
+      players = players.filter((player) => player.id !== playerId);
+      return sync();
+    },
+    changeSettings(next) {
+      settings = freeze(json(next, "settings"));
+      return sync();
+    },
+    view(playerId) {
+      const update = published();
+      return playerId === null ? { public_state: update.public_state } : { public_state: update.public_state, private_state: update.player_states[playerId] ?? null };
+    },
+    update() {
+      return published();
+    }
+  };
+}
 export {
   ApiClient,
+  GameRejection,
   MiniEngine,
   MiniEngineError,
   createRoom,
+  defineGame,
   endpoint,
   getGames,
   http,
@@ -611,6 +1570,8 @@ export {
   loadSession,
   normalizeCode,
   removeSession,
+  runGame,
   saveSession,
-  sessionKey
+  sessionKey,
+  testGame
 };

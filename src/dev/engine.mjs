@@ -1,11 +1,20 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { bad, conflict, EngineError, forbidden, gameNotFound, missing, unauthorized } from './errors.mjs';
-import { isObject, jsonBytes, stringify } from './json.mjs';
+import { presenceEvent } from './delivery.mjs';
+import { isObject, jsonBytes, jsonDepth, MAX_JSON_DEPTH, stringify } from './json.mjs';
+import { reportLeaks } from './leaks.mjs';
 import { createPeer, Realtime } from './realtime.mjs';
 import { charCount, hasControl, validateSetContent, validateSettings } from './schema.mjs';
 
 export const MAX_STATE_BYTES = 64 * 1024;
 export const AWARDS_PER_MINUTE = 30;
+/** Timers a room holds at once, fired ones included. */
+export const MAX_TIMERS = 16;
+/** One second: a timer is for "time is up"; who pressed first is realtime `ts`. */
+export const MIN_TIMER_MS = 1000;
+/** Seven days, for turns that take days. */
+export const MAX_TIMER_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_TIMER_DATA_BYTES = 256;
 const MAX_ROOMS = 500;
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const MODES = ['moderator', 'playing', 'tv', 'hostless'];
@@ -39,6 +48,19 @@ function identify(room, token) {
   if (!player) throw unauthorized();
   return { role: 'player', player_id: player.id, key };
 }
+
+function validTimerId(id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) throw bad('Gebruik een timer-id van 1–64 letters, cijfers, _, ., : of -.');
+}
+
+/** Refuses client JSON the engine would store when it nests deeper than MAX_JSON_DEPTH, like the engine. */
+function checkJsonDepth(what, value) {
+  if (jsonDepth(value) > MAX_JSON_DEPTH) throw bad(`${what} mag hoogstens ${MAX_JSON_DEPTH} niveaus diep zijn (arrays en objecten in elkaar).`);
+}
+
+const firedMessage = (id, timer) => stringify({ type: 'timer.fired', id, deadline: timer.deadline, data: timer.data });
+/** Timers that ran out but did not reach the host yet, in the order they ran out. */
+const byDeadline = entries => entries.sort(([, a], [, b]) => a.deadline - b.deadline);
 
 function requireHost(identity) {
   if (identity.role !== 'host') throw forbidden();
@@ -86,6 +108,10 @@ function project(live, identity) {
     round_id: room.round_id,
     set: room.set,
   };
+  // Like the engine: a room without timers has no `timers` field at all.
+  if (room.timers.size) {
+    view.timers = Object.fromEntries([...room.timers].map(([id, timer]) => [id, { deadline: timer.deadline, data: timer.data, fired: timer.fired }]));
+  }
   if (identity.role === 'host') {
     view.host_state = room.host_state;
     view.player_states = room.player_states;
@@ -117,15 +143,32 @@ export class DevEngine {
     return metadata;
   }
 
-  changed(live) {
-    const room = live.data;
+  /** Revoke connections whose credential no longer applies. */
+  revoke(live) {
     for (const [id, entry] of live.connections) {
-      if (live.sessions.get(entry.key) !== id || !identifies(room, entry.key)) {
+      if (live.sessions.get(entry.key) !== id || !identifies(live.data, entry.key)) {
         entry.peer.revoked = true;
         live.connections.delete(id);
       }
     }
-    for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'changed' });
+  }
+
+  /** Each event carries the room's sequence number, so a projection says which events it includes. */
+  changed(live) {
+    this.revoke(live);
+    live.seq += 1;
+    for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'changed', seq: live.seq });
+    this.observe('changed', live.data.code);
+  }
+
+  /** Only whether `identity` is connected or ready changed: announce just that, as the engine does. */
+  presenceChanged(live, identity) {
+    this.revoke(live);
+    live.seq += 1;
+    const room = live.data;
+    const seat = identity.player_id ? room.players.find(player => player.id === identity.player_id) : null;
+    const event = presenceEvent(live.seq, live.sessions.has(room.host_hash), seat ? [seat.id, live.sessions.has(seat.token_hash), seat.ready] : null);
+    for (const subscriber of [...live.subscribers]) subscriber.push(event);
     this.observe('changed', room.code);
   }
 
@@ -137,7 +180,8 @@ export class DevEngine {
     this.observe('closed', live.data.code);
   }
 
-  mutate(input, token, change) {
+  /** `presence`: the change touches only the caller's readiness, so the room hears a presence event. */
+  mutate(input, token, change, presence = false) {
     const code = roomCode(input);
     const live = this.live(code);
     const identity = identify(live.data, token);
@@ -145,7 +189,8 @@ export class DevEngine {
     change(draft, identity);
     draft.last_active = now();
     live.data = draft;
-    this.changed(live);
+    if (presence) this.presenceChanged(live, identity);
+    else this.changed(live);
     return project(live, identity);
   }
 
@@ -180,6 +225,7 @@ export class DevEngine {
     if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > 100 || !isObject(settings)) {
       throw bad('Kies 1–100 spelers en een settings-object.');
     }
+    checkJsonDepth('settings', settings);
     if (
       !metadata.host_modes.includes(config.host_mode) ||
       maxPlayers < metadata.min_players ||
@@ -228,6 +274,8 @@ export class DevEngine {
       game_version: metadata.version,
       host_account_id: accountId ?? null,
       set: set ? set.set : null,
+      // A Map, so an id such as `__proto__` is a key like any other.
+      timers: new Map(),
     };
     this.rooms.set(code, {
       data,
@@ -237,6 +285,7 @@ export class DevEngine {
       subscribers: new Set(),
       realtime: new Realtime(),
       awards: { started: Date.now(), count: 0 },
+      seq: 0,
     });
     this.observe('created', code);
     const credential = { code, token: host, role: 'host', player_id: playerId };
@@ -290,11 +339,14 @@ export class DevEngine {
   }
 
   setState(input, token, update) {
-    return this.mutate(input, token, (room, identity) => {
+    const view = this.mutate(input, token, (room, identity) => {
       requireHost(identity);
       checkVersion(room, update.expected_version);
       const size = jsonBytes({ public: update.public_state, host: update.host_state, players: update.player_states });
       if (size > MAX_STATE_BYTES) throw new EngineError(413, 'state_too_large', 'Game state mag maximaal 64 KiB zijn.');
+      checkJsonDepth('public_state', update.public_state);
+      checkJsonDepth('host_state', update.host_state);
+      for (const state of Object.values(update.player_states)) checkJsonDepth('De state van een speler', state);
       if (Object.keys(update.player_states).some(id => !room.players.some(player => player.id === id))) {
         throw bad('Player state bevat een onbekende speler.');
       }
@@ -303,6 +355,8 @@ export class DevEngine {
       room.player_states = update.player_states;
       room.version += 1;
     });
+    reportLeaks(this.live(view.code), this.game, (type, extra) => this.observe(type, view.code, extra));
+    return view;
   }
 
   checkSettings(input, token, settings) {
@@ -319,6 +373,7 @@ export class DevEngine {
       requireHost(identity);
       checkVersion(room, update.expected_version);
       if (!isObject(update.settings) || jsonBytes(update.settings) > 8192) throw bad('Settings moeten een object van maximaal 8 KiB zijn.');
+      checkJsonDepth('settings', update.settings);
       room.settings = update.settings;
       room.version += 1;
     });
@@ -338,6 +393,7 @@ export class DevEngine {
         room.host_state = null;
         room.player_states = {};
         room.round_id = randomUUID();
+        room.timers = new Map();
         for (const player of room.players) player.ready = player.id === room.host_player_id;
       }
     });
@@ -350,7 +406,7 @@ export class DevEngine {
       const player = room.players.find(item => item.id === identity.player_id);
       if (!player) throw unauthorized();
       player.ready = ready;
-    });
+    }, true);
   }
 
   configurePatch(input, token, expectedVersion, patch) {
@@ -426,6 +482,7 @@ export class DevEngine {
   }
 
   close(reason) {
+    clearTimeout(this.timerHandle);
     for (const live of this.rooms.values()) {
       for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'closed', reason });
     }
@@ -442,7 +499,9 @@ export class DevEngine {
     live.sessions.set(identity.key, connection);
     live.connections.set(connection, { key: identity.key, peer });
     const values = live.realtime.subscribe(peer);
-    this.changed(live);
+    this.presenceChanged(live, identity);
+    // After the presence change, so the host gets them after its first snapshot.
+    if (identity.role === 'host') this.deliverFired(live);
     return { identity, connection, peer, realtime: live.realtime, values };
   }
 
@@ -455,6 +514,13 @@ export class DevEngine {
   isCurrent(input, identity, connection) {
     const live = this.rooms.get(input);
     return Boolean(live) && live.sessions.get(identity.key) === connection;
+  }
+
+  /** The projection for a connection that still applies with the sequence number it includes, or `null`. */
+  view(input, identity, connection) {
+    const live = this.rooms.get(input);
+    if (!live || live.sessions.get(identity.key) !== connection || !identifies(live.data, identity.key)) return null;
+    return { room: project(live, identity), seq: live.seq };
   }
 
   canSnapshot(input, token) {
@@ -473,7 +539,7 @@ export class DevEngine {
     live.subscribers.delete(subscriber);
     if (live.sessions.get(attachment.identity.key) === attachment.connection) {
       live.sessions.delete(attachment.identity.key);
-      this.changed(live);
+      this.presenceChanged(live, attachment.identity);
     }
   }
 
@@ -537,6 +603,99 @@ export class DevEngine {
       achievement: { id: achievement.id, title: achievement.title, description: achievement.description },
       already_earned: !earned,
     };
+  }
+
+  /** The host of a browser-host room (re)arms timer `id`, `ms` from now in server time. Never changes the version. */
+  setTimer(input, token, id, ms, data = null) {
+    return this.changeTimers(input, token, timers => {
+      validTimerId(id);
+      if (!Number.isInteger(ms) || ms < MIN_TIMER_MS || ms > MAX_TIMER_MS) throw bad('Een timer loopt 1 seconde tot 7 dagen (1000 tot 604800000 ms).');
+      if (jsonBytes(data) > MAX_TIMER_DATA_BYTES) throw bad('Timerdata mag maximaal 256 bytes zijn.');
+      checkJsonDepth('Timerdata', data);
+      if (!timers.has(id) && timers.size >= MAX_TIMERS) {
+        // Only a timer the host confirmed makes room, the one that ran out first.
+        const oldest = byDeadline([...timers].filter(([, timer]) => timer.fired && timer.acked))[0];
+        if (!oldest) throw conflict('timer_limit', 'Een kamer heeft hoogstens 16 timers. Wis er eerst een.');
+        timers.delete(oldest[0]);
+      }
+      timers.set(id, { deadline: Date.now() + ms, data: data ?? null, fired: false, acked: false });
+      return true;
+    });
+  }
+
+  /** Removes timer `id`; an unknown id changes nothing and still succeeds. */
+  clearTimer(input, token, id) {
+    return this.changeTimers(input, token, timers => {
+      validTimerId(id);
+      return timers.delete(id);
+    });
+  }
+
+  /** The host confirms `timer.fired` for this deadline; the engine stops repeating it. Anything else changes nothing. */
+  ackTimer(input, token, id, deadline) {
+    const live = this.live(roomCode(input));
+    requireHost(identify(live.data, token));
+    validTimerId(id);
+    const timer = live.data.timers.get(id);
+    if (timer?.fired && !timer.acked && timer.deadline === deadline) {
+      timer.acked = true;
+      live.data.last_active = now();
+    }
+  }
+
+  changeTimers(input, token, change) {
+    const code = roomCode(input);
+    const live = this.live(code);
+    const identity = identify(live.data, token);
+    requireHost(identity);
+    if (live.data.runtime === 'server') throw new EngineError(403, 'forbidden', 'In dit spel houdt de server zelf de tijd bij.');
+    const draft = structuredClone(live.data);
+    if (!change(draft.timers)) return project(live, identity);
+    draft.last_active = now();
+    live.data = draft;
+    this.changed(live);
+    this.scheduleTimers();
+    return project(live, identity);
+  }
+
+  /** Sleeps until the earliest deadline of any room; `fireTimers` runs then. */
+  scheduleTimers() {
+    clearTimeout(this.timerHandle);
+    let next = Infinity;
+    for (const live of this.rooms.values()) {
+      for (const timer of live.data.timers.values()) if (!timer.fired) next = Math.min(next, timer.deadline);
+    }
+    this.timerHandle = next === Infinity ? undefined : setTimeout(() => this.fireTimers(), Math.max(0, next - Date.now()));
+    this.timerHandle?.unref?.();
+  }
+
+  /** Marks every due timer fired; the host gets `timer.fired` right after that snapshot, and at every connection until it confirms. */
+  fireTimers(at = Date.now()) {
+    for (const live of this.rooms.values()) {
+      const due = byDeadline([...live.data.timers].filter(([, timer]) => !timer.fired && timer.deadline <= at));
+      if (!due.length) continue;
+      const host = live.sessions.has(live.data.host_hash);
+      const draft = structuredClone(live.data);
+      const messages = [];
+      for (const [id] of due) {
+        const timer = draft.timers.get(id);
+        timer.fired = true;
+        messages.push(firedMessage(id, timer));
+        this.observe('timer', live.data.code, { id, host });
+      }
+      live.data = draft;
+      this.changed(live);
+      for (const text of messages) for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
+    }
+    this.scheduleTimers();
+  }
+
+  /** A host that connects gets every `timer.fired` it has not confirmed, after its first snapshot. */
+  deliverFired(live) {
+    for (const [id, timer] of byDeadline([...live.data.timers].filter(([, timer]) => timer.fired && !timer.acked))) {
+      const text = firedMessage(id, timer);
+      for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
+    }
   }
 
   gameData(input, token) {

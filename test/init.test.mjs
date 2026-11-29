@@ -7,7 +7,7 @@ import { packGame } from '../src/pack.mjs';
 import { startFakeServer } from './helpers/fake-server.mjs';
 import { BIN, closedPort, runMe, tempHome } from './helpers/run.mjs';
 
-const TEMPLATES = ['stemmen', 'quiz', 'buzzer', 'beurten', 'leeg'];
+const TEMPLATES = ['stemmen', 'quiz', 'buzzer', 'beurten', 'leeg', 'quiz-regels'];
 const versionUrl = version => `data:application/json,${encodeURIComponent(JSON.stringify({ version }))}`;
 const { version: CLI_VERSION } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -84,7 +84,7 @@ describe('me init', () => {
 
   test('wrong flags are refused before anything is written', async () => {
     for (const [flag, value, message] of [
-      ['--template', 'pubquiz', /Onbekend sjabloon: pubquiz\nKies uit: stemmen, quiz, buzzer, beurten, leeg/],
+      ['--template', 'pubquiz', /Onbekend sjabloon: pubquiz\nKies uit: stemmen, quiz, buzzer, beurten, leeg, quiz-regels/],
       ['--players', '8-2', /Spelers zijn MIN-MAX/],
       ['--modes', 'moderator', /Kies playing, tv of playing,tv/],
       ['--look', 'fancy', /Onbekend uiterlijk/],
