@@ -83,11 +83,13 @@ export function mount(client, render, { minPlayers }) {
     render(room, { busy, screen });
     if (!client.connected) $('status').textContent = t.reconnecting;
     $('away').textContent = role !== 'host' && !room.host_connected && room.status === 'running' ? t.hostAway : '';
-    keepScreenOn(room.status === 'running');
+    // A screen the game lets rest (engine 0.11+) lets go of its own lock too, or the phone never locks.
+    keepScreenOn(room.status === 'running' && client.awake !== false);
   };
   redraw = draw;
   client.on('snapshot', draw);
   client.on('status', draw);
+  client.on('attention', draw);
   document.addEventListener('visibilitychange', draw);
   button('ready').onclick = () => run(() => client.ready(!client.room?.players.find(player => player.id === client.room?.you.player_id)?.ready));
   if (role === 'host') {
@@ -183,9 +185,9 @@ export function drawScores(list, players, scores, { you = null, turn = null, sor
 /** @type {WakeLockSentinel | null} */
 let lock = null;
 let asking = false;
-/** Since Mini Engine 0.6.1 the room page keeps the screen on itself; me dev and older servers need this. @param {boolean} running */
-async function keepScreenOn(running) {
-  if (!running || document.visibilityState !== 'visible') {
+/** Since Mini Engine 0.6.1 the room page keeps the screen on itself; me dev and older servers need this. @param {boolean} wanted the game runs and the screen is awake */
+async function keepScreenOn(wanted) {
+  if (!wanted || document.visibilityState !== 'visible') {
     lock?.release().catch(() => {});
     lock = null;
     return;

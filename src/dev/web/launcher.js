@@ -246,8 +246,11 @@ function update(entry, seat, reloadAll) {
   entry.title.textContent = seat.label;
   entry.port.textContent = `poort ${seat.port}`;
   entry.dot.classList.toggle('on', seat.connected);
-  entry.presence.textContent = seat.connected ? 'Verbonden' : 'Niet verbonden';
-  entry.dot.title = seat.connected ? 'Verbonden' : 'Niet verbonden';
+  entry.dot.classList.toggle('rest', Boolean(seat.resting));
+  // A resting screen (0.11) is still connected; it only gets no realtime for the whole room.
+  const presence = seat.connected ? (seat.resting ? 'Verbonden, het scherm rust' : 'Verbonden') : 'Niet verbonden';
+  entry.presence.textContent = presence;
+  entry.dot.title = presence;
   entry.reload.hidden = !seat.path || seat.remote;
   entry.open.hidden = !seat.path || seat.remote;
   if (seat.remote && seat.path) {

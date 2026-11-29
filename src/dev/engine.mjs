@@ -277,7 +277,7 @@ export class DevEngine {
       sessions: new Map(),
       connections: new Map(),
       subscribers: new Set(),
-      realtime: new Realtime(),
+      realtime: new Realtime({ onRest: () => this.observe('attention', code) }),
       awards: { started: Date.now(), count: 0 },
       seq: 0,
     });
@@ -495,6 +495,17 @@ export class DevEngine {
     return { identity, connection, peer, realtime: live.realtime, values };
   }
 
+  /**
+   * `attention` of one connection (0.11): resting, it gets no realtime for the whole room. Returns the current `rt.values`
+   * frame when it wakes up, otherwise `null`. Nothing waits in between: realtime is delivered at once.
+   */
+  attention(input, attachment, awake) {
+    const { realtime, peer } = attachment;
+    if (!realtime.rest(peer, awake)) return null;
+    this.observe('attention', roomCode(input));
+    return peer.resting ? null : realtime.valuesFrame();
+  }
+
   touch(input, token) {
     const live = this.live(roomCode(input));
     identify(live.data, token);
@@ -706,6 +717,13 @@ export class DevEngine {
       host: live.sessions.has(room.host_hash),
       display: room.config.display_enabled && live.sessions.has(room.display_hash),
       players: Object.fromEntries(room.players.map(player => [player.id, live.sessions.has(player.token_hash)])),
+      // Per connected identity: whether its screen rests (0.11). Only me dev shows it; the room does not.
+      resting: Object.fromEntries(
+        [['host', room.host_hash], ['display', room.display_hash], ...room.players.map(player => [player.id, player.token_hash])].map(([id, key]) => [
+          id,
+          Boolean(key && live.connections.get(live.sessions.get(key))?.peer.resting),
+        ]),
+      ),
     };
   }
 
