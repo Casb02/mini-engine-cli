@@ -1,8 +1,8 @@
 {
   "sdk": {
     "name": "@casb02/mini-engine-sdk",
-    "version": "0.8.0",
-    "commit": "9942d498e324113616267d48b71849a6c93efe01",
+    "version": "0.9.0",
+    "commit": "f425d4eae6e52bb3e781ff3c3f81d25b32cf89f8",
     "dirty": false
   },
   "files": {
@@ -38,7 +38,7 @@
     "sdk/dist/mini-engine-test.js": "2b0e4bdd4cd571022cf62e805987bd3986bac4e375fb9bbe4ac6e6bc8fe820e2",
     "sdk/dist/mini-engine.js": "1b3308efa8f6587b766c28c7791203ec9b3d9b9914118d89e7deeb48679ef29f",
     "sdk/skills/build-mini-engine-game/SKILL.md": "b4e8fbcf8e862b130077d080f3e0504fa4ee14b6dc34b3ff2c601d9715a796c9",
-    "sdk/skills/build-mini-engine-game/references/define-game.md": "10dc763a7548f5d5f87737bcf7d59c22ac3b25db6f9266ca17da866280ba4a06",
+    "sdk/skills/build-mini-engine-game/references/define-game.md": "1dd32976abed0274aab59ff81d9c27a9a8fbbbf11d81664748347c56bccfdb94",
     "sdk/skills/build-mini-engine-game/references/host-runtime-patterns.md": "126f7babe079dd9f6bd51286a9941903c907a723ba68a65b33a084ed38df5b81",
     "sdk/skills/build-mini-engine-game/references/manifest-and-settings.md": "f2be733150b566a1d9aa2233b8a90daa2e780c3793d2159ace2e5934c103dfd4",
     "sdk/skills/build-mini-engine-game/references/sdk-api.md": "5c12e27afa0a3af3d72b36371b008558e9d97db86a585c99c06d26bd85cb8053",
@@ -59,7 +59,7 @@
     "sdk/skills/mini-engine-ui/kit/ui/qr.d.ts": "a5b7bd6a241c7129c9ef31a0036cea0604f513db8f4bcfa56c63d33f086a54f5",
     "sdk/skills/mini-engine-ui/kit/ui/qr.js": "7f0e61c2f13bb3724edee7bfb876e13c54ac9ee4fcfa283c9fa93cfb1241c325",
     "sdk/skills/mini-engine-ui/references/components.md": "a3cf39e3ef9d4905f2530278b90f932a587a9ac46fda98bee29d06b96c2d2702",
-    "sdk/types/mini-engine-test.d.ts": "d739d5dd69c7e3ac0eca82c0bd8f3d963fbeb5980b1482e7b3badb73fcfbce7b",
-    "sdk/types/mini-engine.d.ts": "6a0f6f2807adbcc0597e9949f65e561c91b0ed990aca24b88032b144bdec73f6"
+    "sdk/types/mini-engine-test.d.ts": "61e9b93df6c2a155cd71a13db31cae567a13d606041c338fac7b5ff2954c422e",
+    "sdk/types/mini-engine.d.ts": "75b205646a5f36a82657be140c638edce759c3a6665622bde36e48ee8fd56d4c"
   }
 }

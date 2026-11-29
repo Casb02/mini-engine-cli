@@ -149,7 +149,7 @@ if (client) {
 - **Refusals reach the player.** The host sends `{action, reason, details}` on the realtime channel `me:reject` to that one player; `game.onReject` on that page hears it (only from the host). On the host page it hears its own refusals and a refused `setup`. Realtime can be lost: the state stays the truth.
 - `game.submit(id, value)` hands in for an envelope from `ctx.seal`, on any page with a seat (the host's own too); it resolves when the server has it and rejects with the engine's code (`sealed_closed`, `sealed_submitted`, …). Never send a secret answer with `game.act` when the host may play along.
 - `game.state` is the whole state on the host page. Read it, do not change it.
-- `onError` gets what cannot be a refusal: a bug in a rule (the player hears `error`), a publish that keeps failing (`failed`), a state over 64 KiB., or a state, view or timer data nested deeper than the engine takes it (a state 63 levels, a view 64, timer data 61: `host_state` holds them one and three levels down).
+- `onError` gets what cannot be a refusal: a bug in a rule (the player hears `error`), a publish that keeps failing (`failed`), a state over 64 KiB, or a state, view or timer data nested deeper than the engine takes it (a state 63 levels, a view 64, timer data 61: `host_state` holds them one and three levels down).
 - Do not also call `client.setState` yourself: `runGame` owns `public_state`, `host_state` and `player_states`. `lifecycle` calls from the scaffold's Start and New game buttons are fine.
 
 ## What runGame does
