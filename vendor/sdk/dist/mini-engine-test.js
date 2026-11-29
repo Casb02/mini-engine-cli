@@ -3,7 +3,10 @@ import { GameRejection, MiniEngineError, __internals, defineGame } from "./mini-
 
 // src/internal.ts
 var MAX_STATE_BYTES = 65536;
-var MAX_SEAL_DEPTH = 64;
+var MAX_JSON_DEPTH = 64;
+var MAX_STATE_DEPTH = MAX_JSON_DEPTH - 1;
+var MAX_TIMER_DEPTH = MAX_JSON_DEPTH - 3;
+var MAX_SEAL_DATA_DEPTH = MAX_JSON_DEPTH - 4;
 var MAX_SUBMISSION_BYTES = 8192;
 var SEAL_KEY = "me:";
 var isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -152,7 +155,7 @@ function testGame(definition, options = {}) {
     };
     if (seat !== null && envelope.entries.has(seat)) view.mine = envelope.entries.get(seat);
     if (envelope.revealed_at !== null && (host || envelope.reveal === "all")) view.entries = Object.fromEntries(envelope.entries);
-    return [id, freeze(json(view, `sealed ${id}`))];
+    return [id, freeze(json(view, `sealed ${id}`, 0, MAX_JSON_DEPTH + 2))];
   }));
   const startSeal = (id, pending, named) => {
     const previous = envelopes.get(id);
@@ -338,7 +341,7 @@ function testGame(definition, options = {}) {
       if (value === null || value === void 0) refuse("invalid_request", "Een inzending kan niet null zijn.");
       let entry;
       try {
-        entry = json(value, "submission", 0, MAX_SEAL_DEPTH);
+        entry = json(value, "submission", 0, MAX_JSON_DEPTH);
       } catch (error) {
         if (error instanceof RangeError) refuse("invalid_request", "Een inzending mag hoogstens 64 niveaus diep zijn.");
         throw error;

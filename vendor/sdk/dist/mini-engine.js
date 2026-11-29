@@ -1080,8 +1080,10 @@ function removeSession(code, role, storage = globalThis.sessionStorage) {
 
 // src/internal.ts
 var MAX_STATE_BYTES = 65536;
-var MAX_SEAL_DEPTH = 64;
-var MAX_STATE_DEPTH = 63;
+var MAX_JSON_DEPTH = 64;
+var MAX_STATE_DEPTH = MAX_JSON_DEPTH - 1;
+var MAX_TIMER_DEPTH = MAX_JSON_DEPTH - 3;
+var MAX_SEAL_DATA_DEPTH = MAX_JSON_DEPTH - 4;
 var MAX_SUBMISSION_BYTES = 8192;
 var SEAL_KEY = "me:";
 var isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -1190,7 +1192,7 @@ function decode(value) {
 var emptyEnvelope = (id, pending, players, reason, error) => freeze({ ...openedEnvelope(id, json(pending.start.data ?? null, `sealed ${id} data`), reason, {}, players), ...error ? { error } : {} });
 var sealedOf = (work) => Object.keys(work.sealed).length ? { sealed: work.sealed } : {};
 function envelopeOf(id, live) {
-  return freeze(openedEnvelope(id, json(live.data ?? null, `sealed ${id} data`), live.reason ?? "host", json(live.entries ?? {}, `sealed ${id}`), live.players.map(String)));
+  return freeze(openedEnvelope(id, json(live.data ?? null, `sealed ${id} data`), live.reason ?? "host", json(live.entries ?? {}, `sealed ${id}`, 0, MAX_JSON_DEPTH + 1), live.players.map(String)));
 }
 function context(env, work, action, actor) {
   return Object.freeze({
@@ -1217,7 +1219,7 @@ function context(env, work, action, actor) {
       if (typeof id !== "string" || !NAME.test(id)) throw new TypeError(`ctx.timer: id "${id}" must be 1\u201364 of A\u2013Z a\u2013z 0\u20139 _ . -`);
       if (typeof ms !== "number" || !Number.isFinite(ms)) throw new TypeError(`ctx.timer: ${id} needs a number of ms.`);
       const at = env.now + Math.max(0, Math.round(ms));
-      work.timers[id] = { at, data: json(data, `timer ${id}`) };
+      work.timers[id] = { at, data: json(data, `timer ${id}`, 0, MAX_TIMER_DEPTH) };
       return at;
     },
     clearTimer(id) {
@@ -1241,7 +1243,7 @@ function context(env, work, action, actor) {
       if (typeof once !== "boolean") fail(`${id}.once must be true or false.`);
       let value;
       try {
-        value = json(data, `${id}.data`, 0, MAX_SEAL_DEPTH);
+        value = json(data, `${id}.data`, 0, MAX_SEAL_DATA_DEPTH);
       } catch (error) {
         return fail(toError(error).message);
       }
@@ -1348,7 +1350,7 @@ function project(def, stored, env, previous) {
   const ctx = { players: env.players, hostPlayerId: env.hostPlayerId, settings: env.settings, gameData: env.gameData, set: env.set, now: env.now };
   let public_state;
   try {
-    public_state = json(view.public(state, ctx), "public view");
+    public_state = json(view.public(state, ctx), "public view", 0, MAX_JSON_DEPTH);
   } catch (error) {
     faults.push(toError(error));
     public_state = json(previous?.public_state ?? {}, "public_state");
@@ -1357,7 +1359,7 @@ function project(def, stored, env, previous) {
   for (const player of env.players) {
     try {
       const own = view.player?.(state, player.id, ctx);
-      if (own !== void 0) player_states[player.id] = json(own, `view of ${player.id}`);
+      if (own !== void 0) player_states[player.id] = json(own, `view of ${player.id}`, 0, MAX_JSON_DEPTH);
     } catch (error) {
       faults.push(toError(error));
       const kept = previous?.player_states?.[player.id];
@@ -1548,7 +1550,7 @@ function runGame(client, definition, options = {}) {
           gameData: data,
           set: room.set ? freeze({ ...room.set }) : null,
           now: now(),
-          sealed: room.sealed ? freeze(json(room.sealed, "sealed")) : null
+          sealed: room.sealed ? freeze(json(room.sealed, "sealed", 0, MAX_JSON_DEPTH + 3)) : null
         };
         outcome = play(def, stored, env, setup ? { kind: "setup", seed: seedOf(randomWords()) } : input);
       } catch (error) {
