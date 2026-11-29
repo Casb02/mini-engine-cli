@@ -2,13 +2,13 @@
   "sdk": {
     "name": "@casb02/mini-engine-sdk",
     "version": "0.8.0",
-    "commit": "bf4dd3eaea28f978d679835c776befd4532d65c5",
+    "commit": "4b8a91787292be59856cdc9865d16b1ef8ed7e49",
     "dirty": false
   },
   "files": {
     "sdk/bin/create-mini-game.mjs": "eec088eed821fb88d7e44cf0f9ed3a0c3a17555f7a6e72a02cd9a82f53045bdf",
     "sdk/bin/templates.mjs": "69c88ba020ef36929599dd0fd06c8e53629b5ec01088eaa1b487d6a4628c86ce",
-    "sdk/bin/templates/beurten/app.js": "f388bc605f1f1c4103dfd0fa7b45e56ca7a8992314ec3f176f342115ed072616",
+    "sdk/bin/templates/beurten/app.js": "3ae7c2d677dfa4e3e1d213bafd1635e829d6a79cee67c023cd0e0dc0789562c1",
     "sdk/bin/templates/beurten/index.mjs": "754f5b5e6991635c2349aa818b831e58e6febd6f7a47a162a13656585133a101",
     "sdk/bin/templates/beurten/logic.js": "20b35b264519c899f438065bb37021a4d05cfaf477762aa83f2fbe2ff5461232",
     "sdk/bin/templates/beurten/logic.test.mjs": "694ed1fa3a37c0b2d13b50bf7a755a028d564276281509c6f97cbfd21a8cc43b",
@@ -29,21 +29,21 @@
     "sdk/bin/templates/quiz/logic.js": "d99984b8efe74d190e5c0ed893c575479559cb03689e474972b7971bdd389363",
     "sdk/bin/templates/quiz/logic.test.mjs": "0fa61db1aafb9ece41991d7a247a4ee29873b7959e1d9b7347e8557cf61e1bd3",
     "sdk/bin/templates/shared/plain.css": "720dbfe06e23e04220481e04f8fe4be1935b4b1ab5cf2bbda3ccac7af9dd98f6",
-    "sdk/bin/templates/shared/room.js": "095134e7456388338dfd667e20ae899d8232ee96266ccad9f67abb76e4a0f058",
+    "sdk/bin/templates/shared/room.js": "e0a74047cdc1b68626e458960d497ab29f2bc8669a41601ce382d708d073faac",
     "sdk/bin/templates/shared/texts.mjs": "02c9267241af7c8469a0ee4c45b1f6e9f992ca2c784c62ac93e7a98d93e253f2",
     "sdk/bin/templates/stemmen/app.js": "460b29920b1e8bae135c8bdcbcab17db5424ee2f8bfa6491a010765c9e0d1166",
     "sdk/bin/templates/stemmen/index.mjs": "8d5c4c1e8cded9112537a9b0f1ed104fe07c048e14ce3d81fe87dd6afdcca173",
     "sdk/bin/templates/stemmen/logic.js": "7fad6d99db38a4e2b5bfddc4fbba50e6d849ae6253edf48ebc47bc9492207efd",
     "sdk/bin/templates/stemmen/logic.test.mjs": "e2f9f3561b17c0752bb16230f87580ab95679949af0111154a52e13f52fef21d",
-    "sdk/dist/mini-engine.js": "a390e7754de07536110fd5ae4deefb9f76c970c693727aa242e40362b55e8429",
-    "sdk/skills/build-mini-engine-game/SKILL.md": "96e82171468cf20fa0f59b92368e93be5176b2d2528078c17a779fd83c2a3f99",
+    "sdk/dist/mini-engine.js": "6a7684066ebeb6b0c5082bb4345970708e29ff02ecca5312af8b79210a4357c2",
+    "sdk/skills/build-mini-engine-game/SKILL.md": "b4e8fbcf8e862b130077d080f3e0504fa4ee14b6dc34b3ff2c601d9715a796c9",
     "sdk/skills/build-mini-engine-game/references/define-game.md": "687b41a8c82cc8c4c2c4569bdf17b18e536b1e056665488f8ac4aec0f4845ccd",
-    "sdk/skills/build-mini-engine-game/references/host-runtime-patterns.md": "c7fef00aca98102428d72f0026df5891b83becfb135c37d78cf4f405b4bc946b",
+    "sdk/skills/build-mini-engine-game/references/host-runtime-patterns.md": "32b79c7e686fd6f13d0f577b2e3f3d953be288ff6d8687dc561fd49260f1569e",
     "sdk/skills/build-mini-engine-game/references/manifest-and-settings.md": "f2be733150b566a1d9aa2233b8a90daa2e780c3793d2159ace2e5934c103dfd4",
-    "sdk/skills/build-mini-engine-game/references/sdk-api.md": "e348e785b0a57b120fabdd3824b2dbc5323f58b523d7fe5dcf9bbced4efa52b2",
+    "sdk/skills/build-mini-engine-game/references/sdk-api.md": "6d632a10cae3d977852e29d195cc55224295c005dde35b4a419efa283b4c4c05",
     "sdk/skills/build-mini-engine-game/references/verify-and-troubleshoot.md": "c0516a5116b4d1e205a2dc982a570ac8c3bbea8de7731810078966cd192b5417",
     "sdk/skills/build-mini-engine-game/scripts/play.mjs": "9684f84425a42fce6b02df0fce8f31b7f7e172a88667493075de6609f49e880a",
-    "sdk/skills/design-mini-engine-game-ui/SKILL.md": "4f06ef1920f46e5e42c693462dd118d2607eafd63ad9df81c8701a6ecb5d428e",
+    "sdk/skills/design-mini-engine-game-ui/SKILL.md": "aa02d66c9b7b0de894a06ec6188f9f605eca6a7d8411f22a0eccb70c2f581da7",
     "sdk/skills/mini-engine-ui/SKILL.md": "d591c7b7d8d5a9b7ea63db786087626f3d207b7e69e0166f5140a53430ffce8a",
     "sdk/skills/mini-engine-ui/kit/display.html": "94f39c510d482c3e2bd6438d4554e02c826df1b9d7ab739e1987d1c263f3d98b",
     "sdk/skills/mini-engine-ui/kit/host.html": "9224bb3c3023186cd445c517ad3748a9a457cd7cd1e567626b97a19732dca972",
@@ -58,6 +58,6 @@
     "sdk/skills/mini-engine-ui/kit/ui/qr.d.ts": "a5b7bd6a241c7129c9ef31a0036cea0604f513db8f4bcfa56c63d33f086a54f5",
     "sdk/skills/mini-engine-ui/kit/ui/qr.js": "7f0e61c2f13bb3724edee7bfb876e13c54ac9ee4fcfa283c9fa93cfb1241c325",
     "sdk/skills/mini-engine-ui/references/components.md": "a3cf39e3ef9d4905f2530278b90f932a587a9ac46fda98bee29d06b96c2d2702",
-    "sdk/types/mini-engine.d.ts": "b911c74bc79deab3def4ffa90c7524bc4e43450eab1c129f5316b40b4e2cbfc2"
+    "sdk/types/mini-engine.d.ts": "0511acb609681cbd1f81a5c7e14664a64c7d5dc66600d24186abde4d888965c9"
   }
 }

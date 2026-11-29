@@ -89,6 +89,9 @@ if (client) {
     $('rules').hidden = room.status !== 'lobby';
     $('table').hidden = !game || game.phase === 'done';
     $('scores').hidden = !game;
+    // Engine 0.11+: a seat that waits for someone else's turn lets its phone rest; the turn wakes it.
+    // A screen without a seat (the tv) stays awake. The same value again does nothing.
+    if (me) client.attention(game?.phase !== 'turn' || game.turn === me);
     if (!game) {
       $('headline').textContent = t.headline;
       return;

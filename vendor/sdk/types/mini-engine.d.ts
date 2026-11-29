@@ -490,6 +490,15 @@ export interface RealtimeEmitOptions {
 export interface RealtimeThrottled {
     dropped: number;
 }
+/**
+ * The `attention` event: this screen woke up or went to rest (engine 0.11+). `by: 'game'` when the game called
+ * `client.attention()`, `by: 'player'` when the player tapped the resting screen to look along, or that look
+ * ended because the page went out of view. Stop your own animations while `awake` is false.
+ */
+export interface AttentionChange {
+    awake: boolean;
+    by: 'game' | 'player';
+}
 /** `ts` is the server receive time in ms since the Unix epoch. */
 export type RealtimeEventHandler = (data: Json, from: RealtimeFrom, ts: number, channel: string) => void;
 /** `value` is `null` when the key was deleted. */
@@ -709,6 +718,7 @@ interface Events<P, S, V> {
     achievement: AchievementEarned;
     timer: TimerFired;
     sealed: SealedRevealed;
+    attention: AttentionChange;
 }
 export interface WaitOptions {
     timeout?: number;
@@ -745,6 +755,21 @@ export declare class MiniEngine<P = Json, S = Record<string, Json>, V = Json> {
     once<K extends keyof Events<P, S, V>>(type: K, fn: (value: Events<P, S, V>[K]) => void): () => void;
     private emit;
     connect(): this;
+    /**
+     * Whether this screen is awake (engine 0.11+): the game wants attention, the player tapped the resting screen to look
+     * along, or the engine cannot let it rest. `false` only once the engine confirmed the rest.
+     */
+    get awake(): boolean;
+    /**
+     * Let this screen rest (`false`) while there is nothing to do here, such as during someone else's turn, and ask for attention
+     * again (`true`, the default) when there is (engine 0.11+). Resting, the room page dims the game and lets a player's phone
+     * lock, and the server stops sending realtime events and values meant for the whole room. Snapshots, presence and events
+     * addressed to this seat keep coming, so the game sees when it is its turn. Waking, the page lights up and vibrates briefly
+     * when it is in view, and the realtime values are current again before anything else arrives. The same value twice does
+     * nothing, so a game can call it on every snapshot. The host stays connected as the referee: its frames never stop.
+     * The `attention` event says `awake: false` only once the engine confirmed it; an older engine never does, and nothing rests.
+     */
+    attention(awake?: boolean): void;
     /** Explicitly reconnect; saved room state is retained until a fresh snapshot arrives. */
     resume(): this;
     private open;

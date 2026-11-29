@@ -303,10 +303,12 @@ class DevSession {
           return item ? [{ from, to, value: item.value }] : [];
         }),
       });
-    const seats = [leaked(this.seat('host', 'host', 'Spelleider', this.host.port, presence ? this.host.credential : null, Boolean(presence?.host)), item => item.tv)];
+    // A seat whose game let the screen rest (0.11) and that is still connected.
+    const rests = (seat, id) => Object.assign(seat, { resting: Boolean(seat.connected && id && presence?.resting[id]) });
+    const seats = [rests(leaked(this.seat('host', 'host', 'Spelleider', this.host.port, presence ? this.host.credential : null, Boolean(presence?.host)), item => item.tv), 'host')];
     if (this.display) {
       const credential = presence ? this.display.credential : null;
-      seats.push(leaked(this.seat('display', 'display', 'Scherm', this.display.port, credential, Boolean(presence?.display), presence && !credential ? 'Deze kamer heeft geen scherm.' : null), item => item.display));
+      seats.push(rests(leaked(this.seat('display', 'display', 'Scherm', this.display.port, credential, Boolean(presence?.display), presence && !credential ? 'Deze kamer heeft geen scherm.' : null), item => item.display), 'display'));
     }
     // A player who left can take the seat again while the room lets players join.
     const info = presence ? this.engine.info(this.code) : null;
@@ -320,7 +322,7 @@ class DevSession {
         item => Boolean(id) && item.viewers.includes(id),
       );
       if (left) Object.assign(seat, { left: true, rejoin: joinable && !player.remote });
-      seats.push(seat);
+      seats.push(rests(seat, id));
     });
     return {
       game: { id: metadata.id, title: metadata.title, version: metadata.version, has_display: metadata.has_display, max_players: metadata.max_players },

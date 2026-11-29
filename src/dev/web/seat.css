@@ -37,3 +37,71 @@ main {
   margin: 0;
   color: #6f7a72;
 }
+/* Since 0.11, as on the room page: the game lets the screen rest. */
+.rest {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+  padding: 32px 28px;
+  border: 0;
+  background: rgb(20 27 23 / 0.96);
+  color: #eef0ec;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  animation: rest-in 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.rest svg {
+  width: 44px;
+  height: 44px;
+  margin-bottom: 14px;
+  color: #9da79f;
+  opacity: 0.5;
+}
+.rest strong {
+  font: 500 clamp(2rem, 9vw, 2.8rem) / 1.05 "Space Grotesk", "Helvetica Neue", Arial, sans-serif;
+  letter-spacing: -0.045em;
+}
+.rest span {
+  max-width: 21em;
+  color: #9da79f;
+  line-height: 1.45;
+}
+.rest em {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  margin-top: 30px;
+  padding: 0 22px;
+  border: 1px solid rgba(238, 240, 236, 0.2);
+  border-radius: 999px;
+  /* A light game never shows through behind the one thing to tap. */
+  background: #141b17;
+  font-size: 0.95rem;
+  font-style: normal;
+  font-weight: 600;
+}
+.rest:focus-visible {
+  outline: 2px solid #f2c230;
+  outline-offset: -8px;
+}
+.rest[hidden] {
+  display: none;
+}
+@keyframes rest-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rest {
+    animation: none;
+  }
+}
