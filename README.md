@@ -9,7 +9,7 @@ Met de Mini Engine CLI maak, test en publiceer je je eigen partygames voor Mini 
 
 Documentatie: [docs.miniengine.nl](https://docs.miniengine.nl/publiceren/cli.html). De routes die de CLI gebruikt, staan bij [API: ontwikkelaars](https://docs.miniengine.nl/api/ontwikkelaars.html).
 
-De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini Engine 0.3 of nieuwer; achievements en eigen sets in `manifest.json` hebben Mini Engine 0.5 nodig, afbeeldingen in eigen sets Mini Engine 0.8, de ruimte voor afbeeldingen per account beheren Mini Engine 0.8.1, en privégames en uitnodigingen Mini Engine 0.9.
+De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini Engine 0.3 of nieuwer; achievements en eigen sets in `manifest.json` hebben Mini Engine 0.5 nodig, afbeeldingen in eigen sets Mini Engine 0.8, de ruimte voor afbeeldingen per account beheren Mini Engine 0.8.1, privégames en uitnodigingen Mini Engine 0.9, en timers en het sjabloon `quiz-regels` Mini Engine 0.10.
 
 ## Installeren
 
@@ -143,7 +143,7 @@ De CLI bevat de skills uit de Mini Engine SDK voor Claude Code: `build-mini-engi
 
 ```
 ✓ Node.js 22.12.0
-✓ CLI 0.9.0 is de nieuwste versie
+✓ CLI 0.10.0 is de nieuwste versie
 ✓ Server https://miniengine.nl (standaard) is bereikbaar, Mini Engine 0.6.1
 ✗ Geen dev key voor https://miniengine.nl; uploaden kan nog niet. Spelen met me dev lukt wel.
     Vraag een dev key aan wie de server beheert en log in met: me auth

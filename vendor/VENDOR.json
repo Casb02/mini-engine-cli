@@ -1,8 +1,8 @@
 {
   "sdk": {
     "name": "@casb02/mini-engine-sdk",
-    "version": "0.7.2",
-    "commit": "54da8b6f8385d12045a75108906d550bf4b014ab",
+    "version": "0.8.0",
+    "commit": "955dd0d8ace5cd5a8a8491c1035d88da6388d599",
     "dirty": false
   },
   "files": {
@@ -58,6 +58,6 @@
     "sdk/skills/mini-engine-ui/kit/ui/qr.d.ts": "a5b7bd6a241c7129c9ef31a0036cea0604f513db8f4bcfa56c63d33f086a54f5",
     "sdk/skills/mini-engine-ui/kit/ui/qr.js": "7f0e61c2f13bb3724edee7bfb876e13c54ac9ee4fcfa283c9fa93cfb1241c325",
     "sdk/skills/mini-engine-ui/references/components.md": "a3cf39e3ef9d4905f2530278b90f932a587a9ac46fda98bee29d06b96c2d2702",
-    "sdk/types/mini-engine.d.ts": "13a1eeffa51f9715a53d89379175d450e87d4d6d6ff666725bab6a119ac04b6a"
+    "sdk/types/mini-engine.d.ts": "6c079fe34db8d4e119d959d735cba2eff061f2a9c63860ebc23f90fbcc53b534"
   }
 }
