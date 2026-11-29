@@ -263,6 +263,50 @@ client.on('snapshot', () => { if (!frame) drawCountdown(); });
 - **The clock.** `client.clock.now()` is the server time on this device, off by at most `client.clock.rtt / 2` (typically 5–50 ms). It measures again when the page becomes visible, and after a device clock jump. It starts measuring when you first use it or a snapshot carries a timer, and is `Date.now()` until then (and on engines before 0.10, where `clock.synced` stays `false`).
 - Only the host of a browser-host game sets timers; players and the display get `forbidden`. Short reaction windows (who pressed first) still use realtime `ts` (§9); a timer is for "time is up".
 
+## 8b. Sealed envelopes: secret answers everyone hands in (engine 0.11+)
+
+A player's action goes to the host page, and with `playing` that page belongs to a player. A bluff, a vote or a guess sent as an action can therefore be read by the host before the others answered (devtools, or a careless render). An envelope does not pass the host: the host starts it, every seat it names hands in straight to the server, and until it opens every role, the host included, sees only who handed in. It opens when the last seat hands in, when its deadline passes on the server clock, or when the host calls `client.sealed.reveal(id)`.
+
+```js
+// Host referee: open the writing phase. Without players every seat takes part, the host's own included.
+async function startWriting(room, game) {
+  await client.sealed.start('bluf', { ms: room.settings.seconds * 1000, data: { round: game.round } });
+  await publish(room, { ...game, phase: 'writing' });
+}
+/** Idempotent: the phase changes when it publishes, so the event and the snapshot may both run it. */
+async function collectIfOpen() {
+  const room = client.room;
+  const game = /** @type {GameState} */ (room?.public_state);
+  const envelope = room?.sealed?.bluf;
+  if (!room || game?.phase !== 'writing' || envelope?.status !== 'revealed' || envelope.data?.round !== game.round) return;
+  // envelope.entries: {[playerId]: value}. Check every value like action data; publish without names.
+  const answers = shuffle(Object.entries(envelope.entries ?? {}).filter(([, text]) => typeof text === 'string').map(([by, text]) => ({ by, text: text.slice(0, 120) })));
+  await publish(room, { ...game, phase: 'voting', answers: answers.map(answer => answer.text) }, { authors: answers.map(answer => answer.by) });
+  await client.sealed.start('vote', { reveal: 'all', once: true, data: { round: game.round } });
+  await client.sealed.clear('bluf'); // handled: the engine never drops an open envelope by itself
+}
+if (role === 'host') {
+  client.on('sealed', () => enqueue(collectIfOpen));   // right after the snapshot that shows it open
+  client.on('snapshot', () => enqueue(collectIfOpen)); // also after a reload, or when the event was lost
+}
+```
+
+```js
+// Every page with a seat, the host's own too: hand in, and show who is done.
+await client.sealed.submit('bluf', text);            // replace it until it opens, unless the host started it with once: true
+const envelope = client.room?.sealed?.bluf;          // { status, players, submitted, deadline, mine?, entries? }
+const done = new Set(envelope?.submitted ?? []);     // everyone sees this; nobody sees another's text
+const left = envelope?.deadline ? client.clock.remaining(envelope.deadline) : null;
+```
+
+- **Who sees what.** `room.sealed[id]` is there for every role: `players`, `submitted`, `deadline`, `status`, `data`. A seat that handed in also sees its own `mine`. `entries` (every submission by seat) appears only once it is open: for the host, and for every role when the host started it with `reveal: 'all'` (votes everyone may see, rock-paper-scissors). With the default `reveal: 'host'` the host publishes what the game shows, such as the answers shuffled and without names.
+- **Show what the host did.** When a host who plays along opens an envelope early (`reason: 'host'`), starts it again (a new `started_at`, `submitted` empty again) or removes players, show it on every screen, so it never happens silently.
+- **The host still learns the authors.** After opening, the host page has every submission with its author; a host who plays along can see that in the devtools. For a game where even that matters, also offer `tv`, or a `moderator` for a neutral leader.
+- **The snapshot decides, the event is a nudge**, as with timers: `sealed` comes after the snapshot that shows the envelope open, at least once (the engine repeats it on every host connection until the SDK confirmed it), once per client. Tag the envelope with `data` (≤ 256 bytes, public) and check it, so an old envelope never closes the current round.
+- **Leaving and joining.** A seat that leaves while it is sealed drops out, with its submission; when everyone left has handed in, it opens (`reason: 'complete'`). A late joiner is not in an envelope that already runs. Someone who only lost the connection stays in: use `ms`, or a host button with `client.sealed.reveal(id)`.
+- **Clear what you handled.** The engine keeps an open envelope, with its submissions, until the host clears it or starts it again: it never drops one by itself, not even one the SDK already confirmed (your step may not have run yet). So once `collectIfOpen` published, `await client.sealed.clear('bluf')`, or start it again for the next round. Until then it counts against the 8 envelopes per room and holds its submissions of the room's 64 KiB.
+- **Limits.** Any JSON but `null`, 64 levels deep at most. Every seat gets its own share of the room's 64 KiB at the start, `room.sealed[id].max_bytes` (at most 8 KiB, less when other envelopes hold the rest; ask for less with `max_bytes` to leave room). An envelope holds its shares until it is cleared, also once open. With the default 8192 and 8 or more seats one sealed envelope holds the whole room, so for two at once: `client.sealed.start('bluf', { max_bytes: 2048 })` and `client.sealed.start('vote', { max_bytes: 64 })`. A submission over that share is `sealed_too_large`, whatever the others wrote; a start with less than 64 bytes per seat left too. ≤ 20 attempts per seat per envelope, refused ones included; ≤ 8 envelopes per room (`sealed_limit`). A fixed id per phase (`bluf`, `vote`) restarts it each round. `lifecycle('lobby')` clears all envelopes; they never bump the version and survive an engine restart. A host does not need to be connected for seats to hand in.
+
 ## 9. Realtime: buzzers and positions (engine 0.5+)
 
 `client.realtime` delivers small messages within milliseconds and never touches `room.version`, so it suits buzzers, reactions and live positions. Messages can be lost under load and have no order relative to snapshots. The rule: **realtime shows, state decides.** Whatever counts is decided by the host and published with `setState` through the queue.

@@ -68,6 +68,8 @@ export interface Snapshot<PublicState = Json, Settings = Record<string, Json>, P
     private_state?: PrivateState;
     /** Engine 0.10+: the room's timers by id, for every role. Absent when the room has none. */
     timers?: Record<string, RoomTimer>;
+    /** Engine 0.11+: the room's sealed envelopes by id, as this role may see them. Absent when the room has none. */
+    sealed?: Record<string, RoomSealed>;
 }
 /** A room timer the host set (engine 0.10+). It belongs to the room, not to a connection, and survives an engine restart. */
 export interface RoomTimer {
@@ -110,6 +112,97 @@ export interface Timers {
     /** The timer in the latest snapshot. */
     get(id: string): RoomTimer | undefined;
     /** ms left by the server clock: 0 once it ran out, `undefined` when the room has no such timer. */
+    remaining(id: string): number | undefined;
+}
+/** Who sees the submissions once an envelope opens: only the host (default), or every role at the same moment. */
+export type SealedReveal = 'host' | 'all';
+/** Why an envelope opened: every seat it names handed in, its deadline passed, or the host opened it. */
+export type SealedReason = 'complete' | 'deadline' | 'host';
+/**
+ * A sealed envelope (engine 0.11+): the server holds the submissions of the seats it names until all of them handed in,
+ * its deadline passes or the host opens it. Until then every role, the host included, sees only who handed in.
+ */
+export interface RoomSealed {
+    /** `sealed` while it collects, `revealed` once it is open. An open envelope stays until the host clears it or starts it again, or a new lobby starts. */
+    status: 'sealed' | 'revealed';
+    /** The seats that hand in. A seat that leaves while it is sealed drops out of the list. */
+    players: string[];
+    /** Who handed in, in the order of `players`. */
+    submitted: string[];
+    /** The share of the room each seat may fill, in bytes of JSON: at most 8192, fixed at the start. A larger submission is refused (`sealed_too_large`). */
+    max_bytes: number;
+    /** When it opens by itself, in server time (ms since the Unix epoch), or `null`. Count down with `client.clock`. */
+    deadline: number | null;
+    reveal: SealedReveal;
+    /** A submission cannot be replaced. */
+    once: boolean;
+    /** What the host passed to `sealed.start`, or `null`. Every role sees it: no secrets. */
+    data: Json;
+    /** The `key` of the start, or `null`. */
+    key: string | null;
+    /** Server time of the start; with the id it names this envelope. */
+    started_at: number;
+    revealed_at: number | null;
+    reason: SealedReason | null;
+    /** Your own submission, for a seat that handed in; also while it is sealed. */
+    mine?: Json;
+    /** Every submission by seat, once it is open: for the host, and for every role with `reveal: 'all'`. */
+    entries?: Record<string, Json>;
+}
+/** How the host starts an envelope (engine 0.11+). */
+export interface SealedOptions {
+    /** The seats that hand in, 1 or more; by default every seat in the room at the start, the host's own seat included. */
+    players?: string[];
+    /** Open by itself after this many ms (1 s to 7 days), on the server clock, with what is in it. */
+    ms?: number;
+    /** At most 256 bytes of JSON, visible to every role. */
+    data?: Json;
+    /** Default `'host'`: only the host gets the submissions and publishes what the game shows. `'all'`: every role gets them at the same moment. */
+    reveal?: SealedReveal;
+    /** A seat hands in once and cannot replace it (409 `sealed_submitted`). By default it can, until the envelope opens. */
+    once?: boolean;
+    /** 1–64 bytes. Starting the envelope again with the same key changes nothing, so a start is safe to repeat (after a reload). Keys starting with `me:` belong to `runGame`. */
+    key?: string;
+    /**
+     * At most this many bytes per submission (1–8192). Each seat gets its own share of the room's 64 KiB at the start: this, or what is
+     * left divided over the seats when that is less. Asking for less leaves room for other envelopes.
+     */
+    max_bytes?: number;
+}
+/**
+ * The `sealed` event, host only: an envelope opened. It comes right after the snapshot in which the envelope is `revealed`; a host
+ * that was away gets it after its first snapshot on return. The engine sends it until the SDK confirms it (the SDK does that by itself),
+ * and the SDK passes each one on once per client. After a reload it can come again: make the step idempotent, or read the snapshot.
+ */
+export interface SealedRevealed {
+    id: string;
+    started_at: number;
+    reason: SealedReason;
+    data: Json;
+    /** Every submission by seat, from the snapshot. */
+    entries: Record<string, Json>;
+    players: string[];
+    /** The seats in `players` that did not hand in. */
+    missing: string[];
+}
+/** Sealed envelopes (engine 0.11+). The host starts, opens and clears them; the seats they name hand in; every role reads them. */
+export interface SealedRounds {
+    /** Host: start envelope `id`, or start it again (that empties it). At most 8 per room; ids are 1–64 of `A–Z a–z 0–9 _ . : -`. */
+    start(id: string, options?: SealedOptions): Promise<Ack>;
+    /**
+     * A seat the envelope names: hand in `value` (any JSON but `null`, at most `max_bytes` and 64 levels deep). The last seat to hand in
+     * opens it. Every attempt counts against the 20 per seat per envelope, refused ones too.
+     */
+    submit(id: string, value: Json): Promise<Ack>;
+    /** Host: open it now, with what is in it. Opening an open envelope still acks. */
+    reveal(id: string): Promise<Ack>;
+    /** Host: remove it, sealed or open; the engine never drops an open one by itself, so clear what the game has handled. An unknown id still acks. */
+    clear(id: string): Promise<Ack>;
+    /** The envelope in the latest snapshot. */
+    get(id: string): RoomSealed | undefined;
+    /** Your own submission, or `undefined` when you did not hand in. */
+    mine(id: string): Json | undefined;
+    /** ms left until its deadline by the server clock: 0 once it passed, `undefined` without a deadline or envelope. */
     remaining(id: string): number | undefined;
 }
 /** What `roomInfo()` shows before joining: no players, no state. */
@@ -615,6 +708,7 @@ interface Events<P, S, V> {
     throttled: RealtimeThrottled;
     achievement: AchievementEarned;
     timer: TimerFired;
+    sealed: SealedRevealed;
 }
 export interface WaitOptions {
     timeout?: number;
@@ -632,6 +726,8 @@ export declare class MiniEngine<P = Json, S = Record<string, Json>, V = Json> {
     readonly realtime: Realtime;
     /** Room timers: the host sets them, every role counts down to them (engine 0.10+). */
     readonly timers: Timers;
+    /** Sealed envelopes: the host starts them, the seats they name hand in, and nobody sees a submission before they open (engine 0.11+). */
+    readonly sealed: SealedRounds;
     /** The server's clock on this device (engine 0.10+). Reading it starts the measurement: a few pings per connection, then one every 30 s. */
     readonly clock: Clock;
     private readonly live;
@@ -686,6 +782,27 @@ export interface GameTimer {
     id: string;
     data: Json;
 }
+/** How a rule starts a sealed envelope with `ctx.seal`: the options of `client.sealed.start`, without `key` (the runtime sets it). */
+export type GameSealOptions = Omit<SealedOptions, 'key'>;
+/**
+ * An envelope that opened, as `on.sealed` gets it. Seat ids are those of `ctx.players`. `reason` is `'failed'` when the engine
+ * refused to start it for good (no room left, too many envelopes, an engine before 0.11): then `error` has the engine's code,
+ * nobody handed in and `onError` heard it too. Every seat it named that left before it started makes it open with nothing.
+ */
+export interface GameSealed {
+    id: string;
+    /** The `data` given to `ctx.seal`. */
+    data: Json;
+    reason: SealedReason | 'failed';
+    /** With `reason: 'failed'`: the engine's error code, such as `sealed_limit`. */
+    error?: string;
+    /** Every submission by seat. */
+    entries: Readonly<Record<string, Json>>;
+    /** The seats that were to hand in, without those who left. */
+    players: readonly string[];
+    /** The seats in `players` that did not hand in (the deadline passed, or the host opened it early). */
+    missing: readonly string[];
+}
 /** What a view may read. Nothing in it changes during one step. */
 export interface GameViewContext<Settings = Record<string, Json>, Data = null> {
     /** The seated players now, the host's own seat included when it plays along. */
@@ -716,6 +833,14 @@ export interface GameContext<Settings = Record<string, Json>, Data = null> exten
     /** Start (or restart) timer `id`: `on.timer` gets it after `ms`. Returns the due time, for a deadline in the state. */
     timer(id: string, ms: number, data?: Json): number;
     clearTimer(id: string): void;
+    /**
+     * Start sealed envelope `id` once this step is published (engine 0.11+): the seats hand in with `game.submit`, the server keeps
+     * every submission from everyone, the host included, until all handed in, the deadline passes or `ctx.reveal(id)`, and then
+     * `on.sealed` gets them all. Sealing an id again starts it over, empty. Safe to repeat after a reload of the host page.
+     */
+    seal(id: string, options?: GameSealOptions): void;
+    /** Open envelope `id` now, with what is in it, once this step is published; `on.sealed` follows. Does nothing for an envelope this game is not waiting for. */
+    reveal(id: string): void;
     /** Grant a declared achievement once this step is published. Guests are skipped. */
     award(playerId: string, achievementId: string): void;
     /** End the game (`lifecycle('finished')`) once this step is published. */
@@ -743,6 +868,8 @@ export interface GameHooks<State, Settings = Record<string, Json>, Data = null> 
     settings?(state: State, ctx: GameContext<Settings, Data>): GameResult<State>;
     /** A timer from `ctx.timer` is due. */
     timer?(state: State, timer: GameTimer, ctx: GameContext<Settings, Data>): GameResult<State>;
+    /** An envelope from `ctx.seal` opened; it runs once per envelope, also when the host page reloads in between. */
+    sealed?(state: State, envelope: GameSealed, ctx: GameContext<Settings, Data>): GameResult<State>;
 }
 /** A game as deterministic rules: the SDK runs the host loop around them (`runGame`), or a test does (`testGame`). */
 export interface GameDefinition<State = Json, Settings = Record<string, Json>, Data = null> {
@@ -788,6 +915,12 @@ export interface RunningGame<State, Private = Json> {
     act(name: string, data?: Json): Promise<void>;
     /** A host button: runs `commands[name]` on the host. Other pages get a `GameRejection` (`host_only`). */
     command(name: string, data?: Json): Promise<void>;
+    /**
+     * Hand in this seat's submission for envelope `id` (engine 0.11+), on any page with a seat, the host's own included. It goes to
+     * the server, not through the host, so nobody sees it before the envelope opens. Resolves when the server has it; the engine's
+     * refusals (`sealed_closed`, `sealed_submitted`, …) reject.
+     */
+    submit(id: string, value: Json): Promise<void>;
     /** Refusals of this page's own moves; on the host also a failed `setup`. Returns an unsubscribe function. */
     onReject(fn: (rejection: GameRejection) => void): () => void;
     /** A frozen copy of the whole current state on the host page; `null` elsewhere. */
@@ -857,11 +990,22 @@ export interface GameTest<State, Settings = Record<string, Json>> {
     /** A seat leaves or is removed. */
     leave(playerId: string): State | null;
     changeSettings(settings: Settings): State | null;
-    /** What a seat sees (`public_state` and its `private_state`), or the shared screen with `null`. */
+    /** What a seat sees (`public_state` and its `private_state`, and `sealed` when the room has envelopes), or the shared screen with `null`. */
     view(playerId: string | null): {
         public_state: Json;
         private_state?: Json;
+        sealed?: Record<string, RoomSealed>;
     };
+    /** The room's envelopes as the host sees them, as the engine keeps them (engine 0.11+): who handed in, and every submission once open. */
+    readonly sealed: Readonly<Record<string, RoomSealed>>;
+    /**
+     * A seat hands in for envelope `id`, as `game.submit` does. Throws a `MiniEngineError` with the engine's code when the engine would
+     * refuse it (`sealed_not_found`, `forbidden`, `sealed_closed`, `sealed_submitted`, `invalid_request`, `rate_limit`, `sealed_too_large`).
+     * The last seat to hand in opens it, and `on.sealed` runs.
+     */
+    submit(playerId: string, id: string, value: Json): State | null;
+    /** The host opens envelope `id` now, as `client.sealed.reveal` does, and `on.sealed` runs. */
+    reveal(id: string): State | null;
     /** What the host would publish now: `public_state`, `host_state` and `player_states`. */
     update(): {
         public_state: Json;

@@ -486,6 +486,40 @@ var RoomTimers = class {
     return timer ? this.host.clock.remaining(timer.deadline) : void 0;
   }
 };
+var RoomSealedRounds = class {
+  constructor(host) {
+    this.host = host;
+  }
+  host;
+  start(id, options = {}) {
+    const payload = { id };
+    for (const [name, value] of Object.entries(options)) if (value !== void 0) payload[name] = value;
+    if (options.ms !== void 0) {
+      if (!Number.isFinite(options.ms)) return Promise.reject(new MiniEngineError("ms must be a finite number.", "invalid_request"));
+      payload.ms = Math.round(options.ms);
+    }
+    return this.host.request("sealed.start", payload);
+  }
+  submit(id, value) {
+    return this.host.request("sealed.submit", { id, value });
+  }
+  reveal(id) {
+    return this.host.request("sealed.reveal", { id });
+  }
+  clear(id) {
+    return this.host.request("sealed.clear", { id });
+  }
+  get(id) {
+    return this.host.envelope(id);
+  }
+  mine(id) {
+    return this.host.envelope(id)?.mine;
+  }
+  remaining(id) {
+    const deadline = this.host.envelope(id)?.deadline;
+    return typeof deadline === "number" ? this.host.clock.remaining(deadline) : void 0;
+  }
+};
 function withPresence(room, frame) {
   const updates = /* @__PURE__ */ new Map();
   for (const item of Array.isArray(frame.players) ? frame.players : []) {
@@ -525,6 +559,8 @@ var MiniEngine = class {
   realtime;
   /** Room timers: the host sets them, every role counts down to them (engine 0.10+). */
   timers;
+  /** Sealed envelopes: the host starts them, the seats they name hand in, and nobody sees a submission before they open (engine 0.11+). */
+  sealed;
   /** The server's clock on this device (engine 0.10+). Reading it starts the measurement: a few pings per connection, then one every 30 s. */
   clock;
   live;
@@ -532,6 +568,8 @@ var MiniEngine = class {
   #sync;
   /** `timer.fired` this client already passed on, as `id`␀`deadline`: the engine repeats one until it is confirmed. */
   #fired = /* @__PURE__ */ new Set();
+  /** `sealed.revealed` this client already passed on, as `id`␀`started_at`. */
+  #revealed = /* @__PURE__ */ new Set();
   options;
   listeners = /* @__PURE__ */ new Map();
   waiters = /* @__PURE__ */ new Set();
@@ -555,6 +593,10 @@ var MiniEngine = class {
     this.timers = new RoomTimers({ request: (type, payload) => this.request(type, payload), timer: (id) => {
       const timers = this.room?.timers;
       return timers && Object.hasOwn(timers, id) ? timers[id] : void 0;
+    }, clock: this.#sync });
+    this.sealed = new RoomSealedRounds({ request: (type, payload) => this.request(type, payload), envelope: (id) => {
+      const sealed = this.room?.sealed;
+      return sealed && Object.hasOwn(sealed, id) ? sealed[id] : void 0;
     }, clock: this.#sync });
   }
   on(type, fn) {
@@ -621,7 +663,7 @@ var MiniEngine = class {
       }
       if (!message || typeof message !== "object") return;
       if (this.#sync.receive(message)) return;
-      if ((message.type === "ack" || message.type === "error") && typeof message.request_id === "string" && message.request_id.startsWith("timer-")) return;
+      if ((message.type === "ack" || message.type === "error") && typeof message.request_id === "string" && /^(timer|sealed)-/.test(message.request_id)) return;
       if (message.type === "snapshot" && message.room && typeof message.room === "object") {
         this.room = message.room;
         const wasConnected = this.connected;
@@ -629,6 +671,7 @@ var MiniEngine = class {
         this.attempt = 0;
         if (!wasConnected) this.#sync.connected();
         if (this.room.timers && Object.keys(this.room.timers).length) this.#sync.want();
+        if (this.room.sealed && Object.values(this.room.sealed).some((envelope) => typeof envelope?.deadline === "number")) this.#sync.want();
         if (!wasConnected) this.emit("status", "connected");
         this.emit("snapshot", this.room);
       } else if (message.type === "presence" || message.type === "version") {
@@ -665,6 +708,7 @@ var MiniEngine = class {
         }
       } else if (message.type === "action") this.emit("action", message);
       else if (message.type === "timer.fired") this.#timerFired({ id: String(message.id), deadline: Number(message.deadline) || 0, data: message.data ?? null });
+      else if (message.type === "sealed.revealed") this.#sealedRevealed(String(message.id), Number(message.started_at) || 0);
       else if (message.type === "rt.throttled") this.emit("throttled", { dropped: Number(message.dropped) || 0 });
       else if (message.type === "achievement" && message.achievement && typeof message.achievement === "object") {
         this.emit("achievement", { player_id: String(message.player_id), achievement: message.achievement });
@@ -698,6 +742,33 @@ var MiniEngine = class {
       this.emit("timer", fired);
     }
     this.sendRealtime({ type: "timer.ack", id: fired.id, deadline: fired.deadline, request_id: `timer-${++this.serial}` });
+  }
+  /**
+   * At least once from the engine, at most once per client to the game, with the submissions from the snapshot that came first;
+   * then confirmed, also a repeat. One for an envelope that was cleared or started again since is only confirmed.
+   */
+  #sealedRevealed(id, startedAt) {
+    const key = `${id}\0${startedAt}`;
+    const envelope = this.room?.sealed && Object.hasOwn(this.room.sealed, id) ? this.room.sealed[id] : void 0;
+    if (envelope?.started_at === startedAt && envelope.status !== "revealed") return;
+    if (!this.#revealed.has(key) && envelope?.started_at === startedAt) {
+      this.#revealed.add(key);
+      if (this.#revealed.size > 1024) {
+        const oldest = this.#revealed.values().next().value;
+        if (oldest !== void 0) this.#revealed.delete(oldest);
+      }
+      const entries = { ...envelope.entries ?? {} };
+      this.emit("sealed", {
+        id,
+        started_at: startedAt,
+        reason: envelope.reason ?? "host",
+        data: envelope.data ?? null,
+        entries,
+        players: [...envelope.players],
+        missing: envelope.players.filter((player) => !Object.hasOwn(entries, player))
+      });
+    }
+    this.sendRealtime({ type: "sealed.ack", id, started_at: startedAt, request_id: `sealed-${++this.serial}` });
   }
   rejectPending(error) {
     for (const pending of this.pending.values()) {
@@ -834,8 +905,16 @@ var GameRejection = class extends Error {
 };
 var MAX_STATE_BYTES = 65536;
 var MAX_REALTIME_BYTES = 2048;
-var HOOKS = ["join", "leave", "settings", "timer"];
+var HOOKS = ["join", "leave", "settings", "timer", "sealed"];
 var NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+var SEAL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+var SEAL_OPTIONS = ["players", "ms", "data", "reveal", "once", "max_bytes"];
+var MIN_SEAL_MS = 1e3;
+var MAX_SEAL_MS = 6048e5;
+var MAX_SEAL_DATA_BYTES = 256;
+var MAX_SEAL_DEPTH = 64;
+var MAX_SUBMISSION_BYTES = 8192;
+var SEAL_KEY = "me:";
 var REJECTED = "me:reject";
 var checked = /* @__PURE__ */ new WeakSet();
 var isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -908,7 +987,31 @@ function decode(value) {
   if (!isObject(value) || value.me !== 1 || !Array.isArray(value.rng) || value.rng.length !== 4 || typeof value.seq !== "number") return null;
   if (!Array.isArray(value.seats) || !isObject(value.timers)) return null;
   const stored = value;
-  return { ...stored, token: typeof stored.token === "string" ? stored.token : "", effects: Array.isArray(stored.effects) ? stored.effects : [] };
+  const decoded = { ...stored, token: typeof stored.token === "string" ? stored.token : "", effects: Array.isArray(stored.effects) ? stored.effects : [] };
+  if (!isObject(decoded.sealed)) delete decoded.sealed;
+  return decoded;
+}
+function depthOf(value) {
+  let deepest = 0;
+  const stack = [[value, 0]];
+  while (stack.length) {
+    const [item, depth] = stack.pop();
+    if (item === null || typeof item !== "object") continue;
+    deepest = Math.max(deepest, depth + 1);
+    for (const child of Array.isArray(item) ? item : Object.values(item)) stack.push([child, depth + 1]);
+  }
+  return deepest;
+}
+var namedSeats = (pending, env) => {
+  const seats = env.players.map((player) => player.id);
+  return pending.start.players ? pending.start.players.filter((player) => seats.includes(player)) : seats;
+};
+var emptyEnvelope = (id, pending, players, reason, error) => freeze({ id, data: json(pending.start.data ?? null, `sealed ${id} data`), reason, ...error ? { error } : {}, entries: {}, players: [...players], missing: [...players] });
+var sealedOf = (work) => Object.keys(work.sealed).length ? { sealed: work.sealed } : {};
+function envelopeOf(id, live) {
+  const entries = json(live.entries ?? {}, `sealed ${id}`);
+  const players = live.players.map(String);
+  return freeze({ id, data: json(live.data ?? null, `sealed ${id} data`), reason: live.reason ?? "host", entries, players, missing: players.filter((player) => !Object.hasOwn(entries, player)) });
 }
 function context(env, work, action, actor) {
   return Object.freeze({
@@ -941,6 +1044,35 @@ function context(env, work, action, actor) {
     clearTimer(id) {
       delete work.timers[id];
     },
+    seal(id, options = {}) {
+      const fail = (message) => {
+        throw new TypeError(`ctx.seal: ${message}`);
+      };
+      if (typeof id !== "string" || !SEAL_NAME.test(id)) fail(`id "${id}" must be 1\u201364 of A\u2013Z a\u2013z 0\u20139 _ . : -`);
+      if (!isObject(options)) fail(`${id} takes an object of options.`);
+      for (const key of Object.keys(options)) if (!SEAL_OPTIONS.includes(key)) fail(`${id} has no option "${key}"; use ${SEAL_OPTIONS.join(", ")}.`);
+      const { players, ms, data = null, reveal = "host", once = false, max_bytes: maxBytes } = options;
+      if (players !== void 0 && (!Array.isArray(players) || !players.length || players.some((player) => typeof player !== "string"))) fail(`${id}.players must be a list of one or more seat ids.`);
+      if (players && new Set(players).size !== players.length) fail(`${id}.players names a seat twice.`);
+      const stranger = players?.find((player) => !env.players.some((seat) => seat.id === player));
+      if (stranger !== void 0) fail(`${id}.players names ${stranger}, who has no seat in ctx.players.`);
+      if (maxBytes !== void 0 && (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_SUBMISSION_BYTES)) fail(`${id}.max_bytes must be a whole number from 1 to ${MAX_SUBMISSION_BYTES}.`);
+      if (ms !== void 0 && (typeof ms !== "number" || !Number.isFinite(ms) || Math.round(ms) < MIN_SEAL_MS || Math.round(ms) > MAX_SEAL_MS)) fail(`${id}.ms must be ${MIN_SEAL_MS} to ${MAX_SEAL_MS} (1 s to 7 days).`);
+      if (reveal !== "host" && reveal !== "all") fail(`${id}.reveal is 'host' or 'all'.`);
+      if (typeof once !== "boolean") fail(`${id}.once must be true or false.`);
+      if (depthOf(data) > MAX_SEAL_DEPTH) fail(`${id}.data nests more than ${MAX_SEAL_DEPTH} levels deep.`);
+      const value = json(data, `seal ${id} data`);
+      if (byteLength(value) > MAX_SEAL_DATA_BYTES) fail(`${id}.data is more than ${MAX_SEAL_DATA_BYTES} bytes; every role sees it, so keep it small.`);
+      const start = { data: value, reveal, once };
+      if (maxBytes !== void 0) start.max_bytes = maxBytes;
+      if (players) start.players = [...players];
+      if (ms !== void 0) start.ms = Math.round(ms);
+      work.sealed[id] = { key: `me:${work.seq}.${work.seals++}`, start };
+    },
+    reveal(id) {
+      const pending = Object.hasOwn(work.sealed, id) ? work.sealed[id] : void 0;
+      if (pending && !pending.open) work.sealed[id] = { ...pending, open: true };
+    },
     award(playerId, achievementId) {
       work.effects.push({ type: "award", player_id: String(playerId), achievement_id: String(achievementId) });
     },
@@ -950,14 +1082,14 @@ function context(env, work, action, actor) {
   });
 }
 function apply(env, work, action, actor, call2) {
-  const saved = { rng: [...work.rng], timers: { ...work.timers }, effects: work.effects.length };
+  const saved = { rng: [...work.rng], timers: { ...work.timers }, effects: work.effects.length, sealed: { ...work.sealed } };
   try {
     const draft = json(work.state, "state");
     const result = call2(draft, context(env, work, action, actor));
     work.state = json(result === void 0 ? draft : result, "state");
     return { rejection: null, fault: null };
   } catch (error) {
-    Object.assign(work, { rng: saved.rng, timers: saved.timers, effects: work.effects.slice(0, saved.effects) });
+    Object.assign(work, { rng: saved.rng, timers: saved.timers, effects: work.effects.slice(0, saved.effects), sealed: saved.sealed });
     return error instanceof GameRejection ? { rejection: error, fault: null } : { rejection: null, fault: toError(error) };
   }
 }
@@ -965,7 +1097,7 @@ function play(def, stored, env, step) {
   const seats = env.players.map((player) => player.id);
   const faults = [];
   if (step.kind === "setup") {
-    const work2 = { state: null, rng: [...step.seed], timers: {}, effects: [] };
+    const work2 = { state: null, rng: [...step.seed], timers: {}, effects: [], sealed: {}, seq: 1, seals: 0 };
     const result = apply(env, work2, "setup", null, (_draft, ctx) => {
       const first = def.setup(ctx);
       if (first === void 0) throw new TypeError("setup(ctx) returned nothing; return the first state.");
@@ -974,11 +1106,11 @@ function play(def, stored, env, step) {
     if (result.fault) faults.push(result.fault);
     const failed = result.rejection ?? (result.fault ? new GameRejection("error", { action: "setup" }) : null);
     const effects2 = failed ? [] : work2.effects.map((effect, index) => ({ ...effect, id: `1.${index}` }));
-    const next2 = { me: 1, state: work2.state, rng: work2.rng, seq: 1, token: "", seats, settings: json(env.settings, "settings"), timers: work2.timers, effects: effects2 };
+    const next2 = { me: 1, state: work2.state, rng: work2.rng, seq: 1, token: "", seats, settings: json(env.settings, "settings"), timers: work2.timers, effects: effects2, ...failed ? {} : sealedOf(work2) };
     return { stored: next2, effects: effects2, changed: !failed, rejection: failed, faults };
   }
   if (!stored) throw new Error("This room has no game state yet.");
-  const work = { state: stored.state, rng: [...stored.rng], timers: { ...stored.timers }, effects: [] };
+  const work = { state: stored.state, rng: [...stored.rng], timers: { ...stored.timers }, effects: [], sealed: { ...stored.sealed ?? {} }, seq: stored.seq + 1, seals: 0 };
   const on = def.on ?? {};
   const hook = (action, actor, call2) => {
     const { fault } = apply(env, work, action, actor, call2);
@@ -987,6 +1119,19 @@ function play(def, stored, env, step) {
   for (const id of stored.seats) if (!seats.includes(id) && on.leave) hook("leave", id, (draft, ctx) => on.leave(draft, ctx));
   for (const id of seats) if (!stored.seats.includes(id) && on.join) hook("join", id, (draft, ctx) => on.join(draft, ctx));
   if (!same(stored.settings, env.settings) && on.settings) hook("settings", null, (draft, ctx) => on.settings(draft, ctx));
+  const settled = [];
+  for (const [id, pending] of Object.entries(work.sealed)) {
+    const live = env.sealed && Object.hasOwn(env.sealed, id) ? env.sealed[id] : void 0;
+    if (step.kind === "sealfail" && step.id === id && step.key === pending.key) settled.push([id, emptyEnvelope(id, pending, namedSeats(pending, env), "failed", step.error), 0]);
+    else if (live?.key === pending.key) {
+      if (live.status === "revealed") settled.push([id, envelopeOf(id, live), live.revealed_at ?? 0]);
+    } else if (!namedSeats(pending, env).length) settled.push([id, emptyEnvelope(id, pending, [], "complete"), 0]);
+  }
+  settled.sort(([a, , x], [b, , y]) => x - y || (a < b ? -1 : 1));
+  for (const [id, envelope] of settled) {
+    delete work.sealed[id];
+    if (on.sealed) hook("sealed", null, (draft, ctx) => on.sealed(draft, envelope, ctx));
+  }
   let rejection = null;
   if (step.kind === "action" || step.kind === "command") {
     const rules = (step.kind === "action" ? def.actions : def.commands) ?? {};
@@ -1008,7 +1153,7 @@ function play(def, stored, env, step) {
   }
   const seq = stored.seq + 1;
   const effects = work.effects.map((effect, index) => ({ ...effect, id: `${seq}.${index}` }));
-  const next = { me: 1, state: work.state, rng: work.rng, seq, token: "", seats, settings: json(env.settings, "settings"), timers: work.timers, effects: effects.length ? effects : stored.effects };
+  const next = { me: 1, state: work.state, rng: work.rng, seq, token: "", seats, settings: json(env.settings, "settings"), timers: work.timers, effects: effects.length ? effects : stored.effects, ...sealedOf(work) };
   const bare = (value) => ({ ...value, seq: 0, token: "" });
   const changed = effects.length > 0 || !same(bare(stored), bare(next));
   return { stored: changed ? next : stored, effects, changed, rejection, faults };
@@ -1120,7 +1265,44 @@ function runGame(client, definition, options = {}) {
     timer = setTimeout(() => enqueue(() => step({ kind: "timer" })), Math.min(2147483647, Math.max(0, due - now())));
   };
   const done = /* @__PURE__ */ new Set();
+  const sealing = /* @__PURE__ */ new Set();
+  const sealFailed = /* @__PURE__ */ new Set();
+  const runSeals = () => {
+    const room = client.room;
+    const stored = decode(room?.host_state);
+    if (stopped || !room || room.you.role !== "host" || room.status !== "running" || !stored) return;
+    const waiting = stored.sealed ?? {};
+    const once = (mark, call2, failed) => {
+      if (sealing.has(mark) || sealFailed.has(mark)) return;
+      sealing.add(mark);
+      call2().then(() => {
+        sealing.delete(mark);
+      }, (error) => {
+        sealing.delete(mark);
+        if (UNSURE.has(codeOf(error))) return;
+        sealFailed.add(mark);
+        report(error);
+        failed?.(codeOf(error) || "failed");
+      });
+    };
+    for (const [id, live] of Object.entries(room.sealed ?? {})) {
+      if (live?.status === "revealed" && live.key?.startsWith(SEAL_KEY) && !Object.hasOwn(waiting, id)) once(`clear:${id}:${live.started_at}`, () => client.sealed.clear(id));
+    }
+    for (const [id, pending] of Object.entries(waiting)) {
+      const live = room.sealed && Object.hasOwn(room.sealed, id) ? room.sealed[id] : void 0;
+      if (live?.key !== pending.key) {
+        const seats = new Set(room.players.map((player) => player.id));
+        const start = { ...pending.start, key: pending.key };
+        if (start.players) start.players = start.players.filter((player) => seats.has(player));
+        if (start.players ? !start.players.length : !seats.size) continue;
+        once(`start:${pending.key}`, () => client.sealed.start(id, start), (error) => {
+          void enqueue(() => step({ kind: "sealfail", id, key: pending.key, error }));
+        });
+      } else if (pending.open && live.status === "sealed") once(`reveal:${pending.key}`, () => client.sealed.reveal(id));
+    }
+  };
   const runEffects = async () => {
+    runSeals();
     const room = client.room;
     const stored = decode(room?.host_state);
     if (stopped || !room || room.status !== "running" || !stored) return;
@@ -1183,7 +1365,8 @@ function runGame(client, definition, options = {}) {
           settings: freeze(json(room.settings, "settings")),
           gameData: data,
           set: room.set ? freeze({ ...room.set }) : null,
-          now: now()
+          now: now(),
+          sealed: room.sealed ? freeze(json(room.sealed, "sealed")) : null
         };
         outcome = play(def, stored, env, setup ? { kind: "setup", seed: seedOf(randomWords()) } : input);
       } catch (error) {
@@ -1294,6 +1477,10 @@ function runGame(client, definition, options = {}) {
       if (!isHost()) return Promise.reject(new GameRejection("host_only", { action: name }));
       return move("command", name, client.room?.you.player_id ?? null, data, "page");
     },
+    submit(id, value) {
+      return client.sealed.submit(id, value).then(() => {
+      });
+    },
     onReject(fn) {
       listeners.add(fn);
       return () => {
@@ -1319,6 +1506,10 @@ function runGame(client, definition, options = {}) {
     }
   };
 }
+var MAX_SEALED = 8;
+var MAX_SEALED_BYTES = 65536;
+var MIN_SUBMISSION_BYTES = 64;
+var MAX_SUBMITS = 20;
 var seatOf = (player) => {
   const base = typeof player === "string" ? { id: player } : player;
   return { name: base.id, connected: true, ready: true, account_id: null, ...base };
@@ -1367,7 +1558,90 @@ function testGame(definition, options = {}) {
   let status = "lobby";
   let stored = null;
   const awards = [];
-  const env = () => ({ players: freeze(players.map((player) => ({ ...player }))), hostPlayerId, settings, gameData, set, now });
+  const envelopes = /* @__PURE__ */ new Map();
+  const refuse = (code, message) => {
+    throw new MiniEngineError(message, code);
+  };
+  const complete = (envelope) => envelope.players.every((player) => envelope.entries.has(player));
+  const open = (envelope, reason) => {
+    envelope.revealed_at = now;
+    envelope.reason = reason;
+  };
+  const reservedOf = (envelope) => envelope.max_bytes * envelope.players.length;
+  const sealedView = (seat, host) => Object.fromEntries([...envelopes].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, envelope]) => {
+    const view = {
+      status: envelope.revealed_at === null ? "sealed" : "revealed",
+      players: [...envelope.players],
+      submitted: envelope.players.filter((player) => envelope.entries.has(player)),
+      max_bytes: envelope.max_bytes,
+      deadline: envelope.deadline,
+      reveal: envelope.reveal,
+      once: envelope.once,
+      data: envelope.data,
+      key: envelope.key,
+      started_at: envelope.started_at,
+      revealed_at: envelope.revealed_at,
+      reason: envelope.reason
+    };
+    if (seat !== null && envelope.entries.has(seat)) view.mine = envelope.entries.get(seat);
+    if (envelope.revealed_at !== null && (host || envelope.reveal === "all")) view.entries = Object.fromEntries(envelope.entries);
+    return [id, freeze(json(view, `sealed ${id}`))];
+  }));
+  const startSeal = (id, pending, named) => {
+    const previous = envelopes.get(id);
+    if (!previous && envelopes.size >= MAX_SEALED) return "sealed_limit";
+    const wanted = pending.start.max_bytes ?? MAX_SUBMISSION_BYTES;
+    const others = [...envelopes].filter(([other]) => other !== id).reduce((sum, [, envelope]) => sum + reservedOf(envelope), 0);
+    const share = Math.min(wanted, Math.floor(Math.max(0, MAX_SEALED_BYTES - others) / named.length));
+    if (share < Math.min(wanted, MIN_SUBMISSION_BYTES)) return "sealed_too_large";
+    envelopes.set(id, {
+      players: named,
+      entries: /* @__PURE__ */ new Map(),
+      submits: /* @__PURE__ */ new Map(),
+      max_bytes: share,
+      deadline: pending.start.ms === void 0 ? null : now + pending.start.ms,
+      reveal: pending.start.reveal,
+      once: pending.start.once,
+      data: pending.start.data,
+      key: pending.key,
+      started_at: previous ? Math.max(now, previous.started_at + 1) : now,
+      revealed_at: null,
+      reason: null
+    });
+    return null;
+  };
+  let settling = false;
+  const settle = () => {
+    if (settling) return;
+    settling = true;
+    try {
+      for (let rounds = 0; status === "running" && stored; rounds++) {
+        if (rounds > 1e3) throw new Error("testGame: envelopes keep opening; does on.sealed open the envelope it starts?");
+        const waiting = stored.sealed ?? {};
+        for (const [id, envelope] of [...envelopes]) {
+          if (envelope.revealed_at !== null && envelope.key?.startsWith(SEAL_KEY) && !Object.hasOwn(waiting, id)) envelopes.delete(id);
+        }
+        let next = null;
+        for (const [id, pending] of Object.entries(waiting)) {
+          if (envelopes.get(id)?.key !== pending.key) {
+            const named = namedSeats(pending, env());
+            const error = named.length ? startSeal(id, pending, named) : null;
+            if (!named.length) next ??= { kind: "sync" };
+            if (error) next ??= { kind: "sealfail", id, key: pending.key, error };
+            if (!named.length || error) continue;
+          }
+          const live = envelopes.get(id);
+          if (pending.open && live.revealed_at === null) open(live, "host");
+          if (live.revealed_at !== null) next ??= { kind: "sync" };
+        }
+        if (!next) return;
+        run(next);
+      }
+    } finally {
+      settling = false;
+    }
+  };
+  const env = () => ({ players: freeze(players.map((player) => ({ ...player }))), hostPlayerId, settings, gameData, set, now, sealed: envelopes.size ? sealedView(hostPlayerId, true) : null });
   const published = () => {
     if (!stored) throw new Error("testGame: call start() first.");
     const { layers, faults } = guarded(strict, () => project(def, stored, env()));
@@ -1391,6 +1665,7 @@ function testGame(definition, options = {}) {
     }
     if (outcome.faults[0]) throw outcome.faults[0];
     published();
+    settle();
     if (outcome.rejection) throw outcome.rejection;
     return stored.state;
   };
@@ -1439,10 +1714,16 @@ function testGame(definition, options = {}) {
       if (away) now = until;
       for (let fired = 0; status === "running" && stored; fired++) {
         if (fired > 1e4) throw new Error("testGame: timers keep firing; does a timer restart itself with 0 ms?");
-        const due = Math.min(...Object.values(stored.timers).map((entry) => entry.at));
+        const timer = Math.min(...Object.values(stored.timers).map((entry) => entry.at));
+        const deadline = Math.min(...[...envelopes.values()].filter((envelope) => envelope.revealed_at === null && envelope.deadline !== null).map((envelope) => envelope.deadline));
+        const due = Math.min(timer, deadline);
         if (!(due <= until)) break;
         now = Math.max(now, due);
-        run({ kind: "timer" });
+        if (timer <= deadline) run({ kind: "timer" });
+        else {
+          for (const envelope of envelopes.values()) if (envelope.revealed_at === null && envelope.deadline !== null && envelope.deadline <= now) open(envelope, "deadline");
+          settle();
+        }
       }
       now = until;
       return stored?.state ?? null;
@@ -1456,6 +1737,13 @@ function testGame(definition, options = {}) {
     leave(playerId) {
       if (playerId === hostPlayerId) throw new Error("testGame: the host\u2019s own seat cannot leave.");
       players = players.filter((player) => player.id !== playerId);
+      for (const envelope of envelopes.values()) {
+        if (envelope.revealed_at !== null || !envelope.players.includes(playerId)) continue;
+        envelope.players = envelope.players.filter((player) => player !== playerId);
+        envelope.entries.delete(playerId);
+        envelope.submits.delete(playerId);
+        if (complete(envelope)) open(envelope, "complete");
+      }
       return sync();
     },
     changeSettings(next) {
@@ -1464,7 +1752,35 @@ function testGame(definition, options = {}) {
     },
     view(playerId) {
       const update = published();
-      return playerId === null ? { public_state: update.public_state } : { public_state: update.public_state, private_state: update.player_states[playerId] ?? null };
+      const seen = playerId === null ? { public_state: update.public_state } : { public_state: update.public_state, private_state: update.player_states[playerId] ?? null };
+      if (envelopes.size) seen.sealed = sealedView(playerId, playerId !== null && playerId === hostPlayerId);
+      return seen;
+    },
+    get sealed() {
+      return freeze(sealedView(hostPlayerId, true));
+    },
+    submit(playerId, id, value) {
+      const envelope = envelopes.get(id) ?? refuse("sealed_not_found", "Deze envelop bestaat niet.");
+      if (!envelope.players.includes(playerId)) refuse("forbidden", "Je levert niet in voor deze envelop.");
+      if (envelope.revealed_at !== null) refuse("sealed_closed", "Deze envelop is al open.");
+      const previous = envelope.entries.get(playerId);
+      if (previous !== void 0 && value !== null && value !== void 0 && same(previous, value)) return stored?.state ?? null;
+      const tries = envelope.submits.get(playerId) ?? 0;
+      if (tries >= MAX_SUBMITS) refuse("rate_limit", "Je hebt te vaak ingeleverd voor deze envelop.");
+      envelope.submits.set(playerId, tries + 1);
+      if (value === null || value === void 0) refuse("invalid_request", "Een inzending kan niet null zijn.");
+      if (depthOf(value) > MAX_SEAL_DEPTH) refuse("invalid_request", "Een inzending mag hoogstens 64 niveaus diep zijn.");
+      const entry = json(value, "submission");
+      if (byteLength(entry) > envelope.max_bytes) refuse("sealed_too_large", `Een inzending in deze envelop mag hoogstens ${envelope.max_bytes} bytes zijn.`);
+      if (previous !== void 0 && envelope.once) refuse("sealed_submitted", "Je hebt al ingeleverd. Bij deze envelop kun je dat niet meer veranderen.");
+      envelope.entries.set(playerId, entry);
+      if (complete(envelope)) open(envelope, "complete");
+      return sync();
+    },
+    reveal(id) {
+      const envelope = envelopes.get(id) ?? refuse("sealed_not_found", "Deze envelop bestaat niet.");
+      if (envelope.revealed_at === null) open(envelope, "host");
+      return sync();
     },
     update() {
       return published();
