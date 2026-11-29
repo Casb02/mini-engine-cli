@@ -2,7 +2,7 @@
   "sdk": {
     "name": "@casb02/mini-engine-sdk",
     "version": "0.8.0",
-    "commit": "403434e730cece0ebb7019e9830f8b2396afc0c4",
+    "commit": "74750b7d544c90f950b60b01b33cf0a55efe1ebe",
     "dirty": false
   },
   "files": {
