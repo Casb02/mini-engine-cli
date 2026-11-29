@@ -9,8 +9,13 @@ import stemmen from './templates/stemmen/index.mjs';
 
 /** The bundled SDK declarations, copied into each game so editors type-check `/sdk/mini-engine.js` imports offline. */
 export const sdkDeclarations = readFileSync(new URL('../types/mini-engine.d.ts', import.meta.url), 'utf8');
-/** The SDK itself, for templates whose tests import testGame from types/mini-engine.js. Read only when needed. */
+/** The SDK itself, for templates whose tests import testGame from types/mini-engine-test.js (which imports ./mini-engine.js). Read only when needed. */
 export const sdkBundle = () => `// A copy of the Mini Engine SDK for tests/ only; the pages load /sdk/mini-engine.js from the server.\n${readFileSync(new URL('../dist/mini-engine.js', import.meta.url), 'utf8')}`;
+/** The SDK's test entry: everything of mini-engine.js, plus testGame. With its declarations. */
+export const sdkTestFiles = () => ({
+  'types/mini-engine-test.js': `// A copy of the Mini Engine SDK's test entry (mini-engine.js plus testGame), for tests/ only.\n${readFileSync(new URL('../dist/mini-engine-test.js', import.meta.url), 'utf8')}`,
+  'types/mini-engine-test.d.ts': readFileSync(new URL('../types/mini-engine-test.d.ts', import.meta.url), 'utf8'),
+});
 
 /** Editor and tsc configuration only; the engine never serves it. Inside an engine checkout the first path wins. */
 export const jsconfig = {
@@ -357,7 +362,7 @@ ${template.css}`
       ? `# Wat me game upload overslaat, naast verborgen bestanden, node_modules en tests/.\n# Alleen voor je editor${template.sdkCopy ? ' en de tests' : ''}:\njsconfig.json\ntypes/\n`
       : `# What me game upload skips, besides hidden files, node_modules and tests/.\n# Only for your editor${template.sdkCopy ? ' and the tests' : ''}:\njsconfig.json\ntypes/\n`,
   };
-  if (template.sdkCopy) files['types/mini-engine.js'] = sdkBundle();
+  if (template.sdkCopy) Object.assign(files, { 'types/mini-engine.js': sdkBundle(), ...sdkTestFiles() });
   const data = template.data?.(o);
   if (data) files['data.json'] = `${JSON.stringify(data, null, 2)}\n`;
   if (ui) for (const name of KIT_FILES) files[`assets/ui/${name}`] = readFileSync(new URL(name, KIT));

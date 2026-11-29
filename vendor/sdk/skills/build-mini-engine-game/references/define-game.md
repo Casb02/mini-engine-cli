@@ -118,7 +118,7 @@ export default {
 // Who handed in, on every page: client.sealed.get('bluf')?.submitted; your own: client.sealed.mine('bluf')
 ```
 
-- **Options**: `players` (seat ids; default every seat at the start), `ms` (opens by itself on the server clock, 1 s – 7 days), `data` (≤ 256 bytes, public), `reveal` (`'host'`, the default: only the host gets the submissions and the views decide what the seats see; `'all'`: every role gets them at the same moment, for votes everyone may see), `once` (a seat cannot replace its submission), `max_bytes` (a smaller share per seat, 1–8192, which leaves room for other envelopes). Every seat gets its own share of the room's 64 KiB at the start: `room.sealed[id].max_bytes`. A seat that leaves no longer counts; a late joiner is not in an envelope that already runs.
+- **Options**: `players` (seat ids; default every seat at the start), `ms` (opens by itself on the server clock, 1 s – 7 days), `data` (≤ 256 bytes, public), `reveal` (`'host'`, the default: only the host gets the submissions and the views decide what the seats see; `'all'`: every role gets them at the same moment, for votes everyone may see), `once` (a seat cannot replace its submission), `max_bytes` (a smaller share per seat, 1–8192, which leaves room for other envelopes). Every seat gets its own share of the room's 64 KiB at the start: `room.sealed[id].max_bytes`. With 8 seats or more and the default share of 8192 bytes, one sealed envelope holds the whole room: a second can only start once the first opened and was cleared. Need two at once? Ask for less with `max_bytes`, such as `{ max_bytes: 2048 }` and `{ max_bytes: 64 }`. A seat that leaves no longer counts; a late joiner is not in an envelope that already runs.
 - **Validate submissions in `on.sealed`** like action data: any JSON up to `max_bytes` and 64 levels deep arrives (`null` never). Cut texts, check numbers, ignore what does not fit.
 - **It never waits forever.** A seat that leaves drops out; when every seat it named left before it even started, it opens with nothing (`reason: 'complete'`, no entries). When the engine refuses the start for good (`sealed_limit`: 8 envelopes already; `sealed_too_large`: no share left; a server before Mini Engine 0.11), `onError` hears it and `on.sealed` gets `reason: 'failed'` with `error`, nobody handed in and `missing` lists the seats. `testGame` does the same.
 - **The runtime clears what it handled.** The engine keeps an open envelope, with its submissions, until it is cleared: it never drops one by itself. `runGame` clears an envelope it started as soon as `on.sealed` handled it and that write landed, so publish in your views what the seats should keep seeing (with `reveal: 'all'` the entries are in the snapshot only until then). Keys starting with `me:` are the runtime's.
@@ -163,12 +163,12 @@ if (client) {
 
 ## Tests
 
-The scaffold of `quiz-regels` writes a copy of the SDK to `types/mini-engine.js` (ignored by `me game upload`), so tests import `testGame` from there:
+`testGame` is not in the bundle the engine serves (`/sdk/mini-engine.js`); it is in the SDK's test entry (`@casb02/mini-engine-sdk/test`, since SDK 0.9). The scaffold of `quiz-regels` writes a copy of both to `types/` (`mini-engine.js`, and `mini-engine-test.js`, which imports it; ignored by `me game upload`), so tests import `testGame` from the test entry:
 
 ```js
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { testGame } from '../types/mini-engine.js';
+import { testGame } from '../types/mini-engine-test.js';
 import rules from '../assets/logic.js';
 
 test('closest to 2/3 of the mean wins the round', () => {

@@ -141,7 +141,9 @@ describe('me init', () => {
       const result = await me(['init', template, '--yes', '--template', template, '--no-skills', '--json']);
       assert.equal(result.code, 0, result.stdout);
       const dir = result.json().directory;
-      const tests = spawnSync(process.execPath, ['--test', 'tests/logic.test.mjs'], { cwd: dir, encoding: 'utf8' });
+      // Without NODE_TEST_CONTEXT: a nested `node --test` would otherwise report to this run and exit 0 on failures.
+      const { NODE_TEST_CONTEXT, ...env } = process.env;
+      const tests = spawnSync(process.execPath, ['--test', 'tests/logic.test.mjs'], { cwd: dir, encoding: 'utf8', env });
       assert.equal(tests.status, 0, tests.stdout + tests.stderr);
       const pack = await packGame(dir);
       assert.equal(pack.id, template);
