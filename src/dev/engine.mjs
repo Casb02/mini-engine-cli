@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { bad, conflict, EngineError, forbidden, gameNotFound, missing, unauthorized } from './errors.mjs';
 import { presenceEvent } from './delivery.mjs';
-import { isObject, jsonBytes, stringify } from './json.mjs';
+import { isObject, jsonBytes, jsonDepth, MAX_JSON_DEPTH, stringify } from './json.mjs';
 import { reportLeaks } from './leaks.mjs';
 import { createPeer, Realtime } from './realtime.mjs';
 import { charCount, hasControl, validateSetContent, validateSettings } from './schema.mjs';
@@ -51,6 +51,11 @@ function identify(room, token) {
 
 function validTimerId(id) {
   if (typeof id !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(id)) throw bad('Gebruik een timer-id van 1–64 letters, cijfers, _, ., : of -.');
+}
+
+/** Refuses client JSON the engine would store when it nests deeper than MAX_JSON_DEPTH, like the engine. */
+function checkJsonDepth(what, value) {
+  if (jsonDepth(value) > MAX_JSON_DEPTH) throw bad(`${what} mag hoogstens ${MAX_JSON_DEPTH} niveaus diep zijn (arrays en objecten in elkaar).`);
 }
 
 const firedMessage = (id, timer) => stringify({ type: 'timer.fired', id, deadline: timer.deadline, data: timer.data });
@@ -220,6 +225,7 @@ export class DevEngine {
     if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > 100 || !isObject(settings)) {
       throw bad('Kies 1–100 spelers en een settings-object.');
     }
+    checkJsonDepth('settings', settings);
     if (
       !metadata.host_modes.includes(config.host_mode) ||
       maxPlayers < metadata.min_players ||
@@ -338,6 +344,9 @@ export class DevEngine {
       checkVersion(room, update.expected_version);
       const size = jsonBytes({ public: update.public_state, host: update.host_state, players: update.player_states });
       if (size > MAX_STATE_BYTES) throw new EngineError(413, 'state_too_large', 'Game state mag maximaal 64 KiB zijn.');
+      checkJsonDepth('public_state', update.public_state);
+      checkJsonDepth('host_state', update.host_state);
+      for (const state of Object.values(update.player_states)) checkJsonDepth('De state van een speler', state);
       if (Object.keys(update.player_states).some(id => !room.players.some(player => player.id === id))) {
         throw bad('Player state bevat een onbekende speler.');
       }
@@ -364,6 +373,7 @@ export class DevEngine {
       requireHost(identity);
       checkVersion(room, update.expected_version);
       if (!isObject(update.settings) || jsonBytes(update.settings) > 8192) throw bad('Settings moeten een object van maximaal 8 KiB zijn.');
+      checkJsonDepth('settings', update.settings);
       room.settings = update.settings;
       room.version += 1;
     });
@@ -612,6 +622,7 @@ export class DevEngine {
       validTimerId(id);
       if (!Number.isInteger(ms) || ms < MIN_TIMER_MS || ms > MAX_TIMER_MS) throw bad('Een timer loopt 1 seconde tot 7 dagen (1000 tot 604800000 ms).');
       if (jsonBytes(data) > MAX_TIMER_DATA_BYTES) throw bad('Timerdata mag maximaal 256 bytes zijn.');
+      checkJsonDepth('Timerdata', data);
       if (!timers.has(id) && timers.size >= MAX_TIMERS) {
         // Only a timer the host confirmed makes room, the one that ran out first.
         const oldest = byDeadline([...timers].filter(([, timer]) => timer.fired && timer.acked))[0];

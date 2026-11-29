@@ -470,7 +470,7 @@ if (me) client.attention(game?.phase !== 'turn' || game.turn === me);
 client.on('attention', ({ awake }) => (awake ? scene.start() : scene.stop())); // pause your own render loop
 ```
 
-**Let go of your own wake lock while the screen rests.** A page that holds a wake lock itself (the recipe above, the scaffold's `keepScreenOn`) must release it while `client.awake` is false and ask again on the `attention` event, or the phone never locks. A resting connection gets no realtime meant for the whole room (positions, reactions), but snapshots and events addressed to it keep coming, and the values are current again as soon as it wakes. The host connection never rests, so referee logic that listens to realtime is safe; the TV (`player_id` null) and the display never call it. A phone whose screen went off sees its turn when it is unlocked and the client has reconnected; the offline skip above still applies to a player who does not come back.
+**Let go of your own wake lock while the screen rests.** A page that holds a wake lock itself (the recipe above, the scaffold's `keepScreenOn`) must release it while `client.awake` is false and ask again on the `attention` event, or the phone never locks. A resting connection gets no realtime meant for the whole room (positions, reactions), but snapshots and events addressed to it keep coming, and the values are current again as soon as it wakes. The host connection never rests, so referee logic that listens to realtime is safe; the TV (`player_id` null) and the display never call it. A phone whose screen went off sees its turn when it is unlocked: back in view the client reconnects at once; the offline skip above still applies to a player who does not come back.
 
 ## 13. Own sets with pictures (engine 0.8+)
 

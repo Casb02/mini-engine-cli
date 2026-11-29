@@ -1,4 +1,10 @@
 const MAX_DEPTH = 128;
+/**
+ * How many arrays and objects JSON from a client may nest when the engine stores it: state,
+ * settings and timer data. The engine saves it inside a room a few levels deeper still, and must
+ * read that back below serde_json's 128 levels when it starts.
+ */
+export const MAX_JSON_DEPTH = 64;
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -21,6 +27,19 @@ export function stringify(value) {
 export const jsonBytes = value => Buffer.byteLength(stringify(value));
 
 export const jsonEqual = (a, b) => stringify(a) === stringify(b);
+
+/** How many arrays and objects `root` nests: 0 for a scalar, 1 for `[]` or `{"a":1}`, 2 for `[[1]]`. */
+export function jsonDepth(root) {
+  let deepest = 0;
+  const stack = [[root, 1]];
+  while (stack.length) {
+    const [value, depth] = stack.pop();
+    if (value === null || typeof value !== 'object') continue;
+    deepest = Math.max(deepest, depth);
+    for (const child of Array.isArray(value) ? value : Object.values(value)) stack.push([child, depth + 1]);
+  }
+  return deepest;
+}
 
 function tooDeep(root) {
   const stack = [[root, 1]];
