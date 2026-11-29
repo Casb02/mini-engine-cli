@@ -73,6 +73,7 @@ An optional `icon` in the manifest (`assets/<name>.svg`, rules in `build-mini-en
 - Animate transitions you observe live (a reveal, a score change); on first render or reconnect show the end state without replaying.
 - Animation presents the authoritative snapshot; it never decides outcomes or delays state.
 - Wrap non-essential motion in `@media (prefers-reduced-motion: no-preference)`, or remove it under `reduce`: show the final state instantly, no parallax, shaking or flashing.
+- **Waiting phones rest (engine 0.11+).** In a turn game call `client.attention(false)` on a seat that waits and `client.attention()` on its turn. The room page dims the game with its own quiet screen, lets the phone lock and wakes it with a short buzz: do not build a dimmer, a sleep screen or a vibration of your own. Pause your render loop, idle animations and sounds on the `attention` event (`awake: false`), and resume them when it wakes. A page that keeps its own wake lock lets go of it while `client.awake` is false, or the phone never locks. Never rest the TV or the display. A player may tap the resting screen to look along: the game must then look right at once, realtime values included.
 
 ## Live moments (realtime, engine 0.5+)
 

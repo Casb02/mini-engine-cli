@@ -9,7 +9,7 @@ const HEARTBEAT = 15000;
 const SILENCE = 45000;
 const STATUSES = ['lobby', 'running', 'finished'];
 const U64_MAX = 18446744073709551615;
-const CHANGES = new Set(['action', 'set_state', 'lifecycle', 'settings', 'ready', 'configure', 'timer.set', 'timer.clear']);
+const CHANGES = new Set(['action', 'set_state', 'lifecycle', 'settings', 'ready', 'configure', 'timer.set', 'timer.clear', 'sealed.start', 'sealed.submit', 'sealed.reveal', 'sealed.clear']);
 
 const COMMANDS = {
   auth: { token: 'string', features: 'strings?' },
@@ -18,12 +18,18 @@ const COMMANDS = {
   lifecycle: { status: 'status', request_id: 'string?' },
   settings: { expected_version: 'u64', settings: 'value', request_id: 'string?' },
   ping: { request_id: 'string?' },
+  attention: { awake: 'bool', request_id: 'string?' },
   ready: { ready: 'bool', request_id: 'string?' },
   configure: { expected_version: 'u64', config: 'value', request_id: 'string?' },
   award: { player_id: 'string', achievement_id: 'string', request_id: 'string?' },
   'timer.set': { id: 'string', ms: 'u64', data: 'value?', request_id: 'string?' },
   'timer.clear': { id: 'string', request_id: 'string?' },
   'timer.ack': { id: 'string', deadline: 'u64', request_id: 'string?' },
+  'sealed.start': { id: 'string', players: 'list?', ms: 'u64?', data: 'value?', reveal: 'reveal?', once: 'bool?', key: 'string?', max_bytes: 'u64?', request_id: 'string?' },
+  'sealed.submit': { id: 'string', value: 'value', request_id: 'string?' },
+  'sealed.reveal': { id: 'string', request_id: 'string?' },
+  'sealed.clear': { id: 'string', request_id: 'string?' },
+  'sealed.ack': { id: 'string', started_at: 'u64', request_id: 'string?' },
 };
 
 export function readField(source, name, kind) {
@@ -42,6 +48,9 @@ export function readField(source, name, kind) {
     : base === 'status' ? STATUSES.includes(value)
     : base === 'object' ? isObject(value)
     : base === 'strings' ? Array.isArray(value) && value.every(item => typeof item === 'string')
+    // A list of strings that may be null, as an `Option<Vec<String>>` in the engine.
+    : base === 'list' ? (Array.isArray(value) && value.every(item => typeof item === 'string')) || (optional && value === null)
+    : base === 'reveal' ? value === 'host' || value === 'all'
     : true;
   if (!valid) throw new Error(`invalid ${name}`);
   return value;
@@ -249,6 +258,7 @@ export function serveRoomSocket(ws, engine, code) {
       case 'settings':
         return engine.settings(code, token, { expected_version: command.expected_version, settings: command.settings });
       case 'ping':
+      case 'attention':
         return null;
       case 'auth':
         throw bad('Je bent al geauthenticeerd.');
@@ -262,6 +272,16 @@ export function serveRoomSocket(ws, engine, code) {
         return engine.clearTimer(code, token, command.id);
       case 'timer.ack':
         return engine.ackTimer(code, token, command.id, command.deadline);
+      case 'sealed.start':
+        return engine.startSealed(code, token, command.id, command);
+      case 'sealed.submit':
+        return engine.submitSealed(code, token, command.id, command.value);
+      case 'sealed.reveal':
+        return engine.revealSealed(code, token, command.id);
+      case 'sealed.clear':
+        return engine.clearSealed(code, token, command.id);
+      case 'sealed.ack':
+        return engine.ackSealed(code, token, command.id, command.started_at);
       default:
         return engine.award(code, token, command.player_id, command.achievement_id);
     }
@@ -313,6 +333,13 @@ export function serveRoomSocket(ws, engine, code) {
       command = parseCommand(raw);
     } catch {
       sendError(requestId, bad('Ongeldig websocketbericht.'));
+      return;
+    }
+    // Resting concerns only this connection's realtime, as in the engine: on waking the current values come before the ack.
+    if (command.type === 'attention') {
+      const values = engine.attention(code, attachment, command.awake);
+      if (values !== null) send(values);
+      send({ type: 'ack', request_id: requestId });
       return;
     }
     if (command.type === 'settings') {

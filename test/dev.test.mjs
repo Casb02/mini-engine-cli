@@ -151,6 +151,7 @@ describe('me dev speaks the engine protocol', () => {
     const sdk = await call(base, '/sdk/mini-engine.js');
     assert.equal(sdk.status, 200);
     assert.match(sdk.text, /\bMiniEngine\b/);
+    assert.doesNotMatch(sdk.text, /function testGame/, 'testGame is not in the bundle every page loads');
     assert.equal((await call(base, `/api/v1/games/${gameId}/judge?room=${room.code}`)).json.error.code, 'game_page_not_found');
   });
 
@@ -790,6 +791,14 @@ describe('me dev', () => {
     const game = await call(seatBase, `/api/v1/games/stoelen/player?room=${credential.code}`);
     assert.equal(game.status, 200);
     assert.equal((await call(seatBase, '/__me/state')).status, 404, 'the launcher API lives on the launcher port only');
+    // A seat serves the SDK as the engine does, without the test entry; that comes from the overview, for a game's types/.
+    assert.equal((await call(seatBase, '/sdk/mini-engine.js')).status, 200);
+    for (const file of ['mini-engine-test.js', 'mini-engine-test.d.ts']) assert.equal((await call(seatBase, `/sdk/${file}`)).status, 404, file);
+    const forTests = await call(run.url, '/sdk/mini-engine-test.js');
+    assert.equal(forTests.status, 200);
+    assert.match(forTests.text, /function testGame/);
+    assert.match(forTests.text, /from "\.\/mini-engine\.js"/);
+    assert.match((await call(run.url, '/sdk/mini-engine-test.d.ts')).text, /export declare function testGame/);
     const renewed = await call(run.url, '/__me/room', { method: 'POST', body: '', type: 'text/plain' });
     assert.equal(renewed.status, 200);
     const added = await fetch(`${run.url}/__me/players`, { method: 'POST' }).then(response => response.json());

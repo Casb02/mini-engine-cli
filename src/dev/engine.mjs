@@ -4,6 +4,7 @@ import { presenceEvent } from './delivery.mjs';
 import { isObject, jsonBytes, jsonDepth, MAX_JSON_DEPTH, stringify } from './json.mjs';
 import { reportLeaks } from './leaks.mjs';
 import { createPeer, Realtime } from './realtime.mjs';
+import { ackSealed, clearSealed, leaveSealed, openDue, pendingDeadlines, projectSealed, revealSealed, startSealed, submitSealed, unconfirmedSealed } from './sealed.mjs';
 import { charCount, hasControl, validateSetContent, validateSettings } from './schema.mjs';
 
 export const MAX_STATE_BYTES = 64 * 1024;
@@ -112,6 +113,9 @@ function project(live, identity) {
   if (room.timers.size) {
     view.timers = Object.fromEntries([...room.timers].map(([id, timer]) => [id, { deadline: timer.deadline, data: timer.data, fired: timer.fired }]));
   }
+  // Like the engine: a room without envelopes has no `sealed` field at all.
+  const sealed = projectSealed(room, identity);
+  if (sealed) view.sealed = sealed;
   if (identity.role === 'host') {
     view.host_state = room.host_state;
     view.player_states = room.player_states;
@@ -276,6 +280,7 @@ export class DevEngine {
       set: set ? set.set : null,
       // A Map, so an id such as `__proto__` is a key like any other.
       timers: new Map(),
+      sealed: new Map(),
     };
     this.rooms.set(code, {
       data,
@@ -283,7 +288,7 @@ export class DevEngine {
       sessions: new Map(),
       connections: new Map(),
       subscribers: new Set(),
-      realtime: new Realtime(),
+      realtime: new Realtime({ onRest: () => this.observe('attention', code) }),
       awards: { started: Date.now(), count: 0 },
       seq: 0,
     });
@@ -394,6 +399,7 @@ export class DevEngine {
         room.player_states = {};
         room.round_id = randomUUID();
         room.timers = new Map();
+        room.sealed = new Map();
         for (const player of room.players) player.ready = player.id === room.host_player_id;
       }
     });
@@ -458,10 +464,13 @@ export class DevEngine {
     if (!player) throw new EngineError(404, 'player_not_found', 'Deze speler bestaat niet.');
     data.players = data.players.filter(item => item.id !== playerId);
     delete data.player_states[playerId];
+    // An envelope no longer waits for this seat; one that now has everything opens.
+    const opened = leaveSealed(data, playerId, Date.now());
     data.last_active = now();
     live.data = data;
     live.sessions.delete(player.token_hash);
     this.changed(live);
+    this.announceSealed(live, opened);
     live.realtime.forget(player.id, Date.now());
   }
 
@@ -503,6 +512,17 @@ export class DevEngine {
     // After the presence change, so the host gets them after its first snapshot.
     if (identity.role === 'host') this.deliverFired(live);
     return { identity, connection, peer, realtime: live.realtime, values };
+  }
+
+  /**
+   * `attention` of one connection (0.11): resting, it gets no realtime for the whole room. Returns the current `rt.values`
+   * frame when it wakes up, otherwise `null`. Nothing waits in between: realtime is delivered at once.
+   */
+  attention(input, attachment, awake) {
+    const { realtime, peer } = attachment;
+    if (!realtime.rest(peer, awake)) return null;
+    this.observe('attention', roomCode(input));
+    return peer.resting ? null : realtime.valuesFrame();
   }
 
   touch(input, token) {
@@ -658,44 +678,122 @@ export class DevEngine {
     return project(live, identity);
   }
 
-  /** Sleeps until the earliest deadline of any room; `fireTimers` runs then. */
+  /** The host of a browser-host room starts envelope `id` (0.11), or starts it again. Never changes the version. */
+  startSealed(input, token, id, options) {
+    try {
+      return this.changeSealed(input, token, (room, identity, at) => startSealed(room, identity, id, options, at));
+    } catch (error) {
+      // The terminal says what to do about a full room.
+      if (error.code === 'sealed_limit' || error.code === 'sealed_too_large') this.observe('sealed-refused', roomCode(input), { id, code: error.code });
+      throw error;
+    }
+  }
+
+  /** A seat the envelope names hands in `value`; the last one opens it. */
+  submitSealed(input, token, id, value) {
+    return this.changeSealed(input, token, (room, identity, at) => submitSealed(room, identity, id, value, at));
+  }
+
+  /** The host opens envelope `id` now, with what is in it. */
+  revealSealed(input, token, id) {
+    return this.changeSealed(input, token, (room, identity, at) => revealSealed(room, identity, id, at));
+  }
+
+  /** The host removes envelope `id`; an unknown id changes nothing and still succeeds. */
+  clearSealed(input, token, id) {
+    return this.changeSealed(input, token, (room, identity) => clearSealed(room, identity, id));
+  }
+
+  /** The host confirms the sealed.revealed of envelope `id` started at `startedAt`; gives no snapshot. */
+  ackSealed(input, token, id, startedAt) {
+    this.changeSealed(input, token, (room, identity) => ({ saved: ackSealed(room, identity, id, startedAt), announced: false, revealed: [], wake: false, refusal: null }));
+  }
+
+  /** Like the engine: the cheap checks first, a refused submission is kept (its attempt counts) and then refused. */
+  changeSealed(input, token, change) {
+    const code = roomCode(input);
+    const live = this.live(code);
+    const identity = identify(live.data, token);
+    if (live.data.runtime === 'server') throw new EngineError(403, 'forbidden', 'Dit spel speelt de server zelf; enveloppen zijn er voor spellen met een spelleider in de browser.');
+    const draft = structuredClone(live.data);
+    const outcome = change(draft, identity, Date.now());
+    if (!outcome.saved) {
+      if (outcome.refusal) throw outcome.refusal;
+      return project(live, identity);
+    }
+    draft.last_active = now();
+    live.data = draft;
+    if (outcome.refusal) throw outcome.refusal;
+    if (outcome.announced) {
+      this.changed(live);
+      this.announceSealed(live, outcome.revealed);
+    }
+    if (outcome.wake) this.scheduleTimers();
+    return project(live, identity);
+  }
+
+  /** After the snapshot that shows them open: the host's sealed.revealed, which every host connection gets until it confirms. */
+  announceSealed(live, messages) {
+    const host = live.sessions.has(live.data.host_hash);
+    for (const text of messages) {
+      const { id, reason } = JSON.parse(text);
+      this.observe('sealed', live.data.code, { id, reason, host });
+      for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
+    }
+  }
+
+  /** Sleeps until the earliest deadline of any room, of a timer or an envelope; `fireTimers` runs then. */
   scheduleTimers() {
     clearTimeout(this.timerHandle);
     let next = Infinity;
     for (const live of this.rooms.values()) {
       for (const timer of live.data.timers.values()) if (!timer.fired) next = Math.min(next, timer.deadline);
+      for (const deadline of pendingDeadlines(live.data)) next = Math.min(next, deadline);
     }
     this.timerHandle = next === Infinity ? undefined : setTimeout(() => this.fireTimers(), Math.max(0, next - Date.now()));
     this.timerHandle?.unref?.();
   }
 
-  /** Marks every due timer fired; the host gets `timer.fired` right after that snapshot, and at every connection until it confirms. */
+  /**
+   * Marks every due timer fired and opens every envelope whose deadline passed; the host gets `timer.fired` and `sealed.revealed`
+   * right after that snapshot, and at every connection until it confirms. At the same deadline a timer comes first.
+   */
   fireTimers(at = Date.now()) {
     for (const live of this.rooms.values()) {
       const due = byDeadline([...live.data.timers].filter(([, timer]) => !timer.fired && timer.deadline <= at));
-      if (!due.length) continue;
+      const sealedDue = pendingDeadlines(live.data).some(deadline => deadline <= at);
+      if (!due.length && !sealedDue) continue;
       const host = live.sessions.has(live.data.host_hash);
       const draft = structuredClone(live.data);
       const messages = [];
       for (const [id] of due) {
         const timer = draft.timers.get(id);
         timer.fired = true;
-        messages.push(firedMessage(id, timer));
+        messages.push({ deadline: timer.deadline, text: firedMessage(id, timer) });
         this.observe('timer', live.data.code, { id, host });
       }
+      const opened = openDue(draft, at);
+      messages.push(...opened);
+      messages.sort((a, b) => a.deadline - b.deadline);
       live.data = draft;
       this.changed(live);
-      for (const text of messages) for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
+      for (const { text } of messages) {
+        if (opened.some(item => item.text === text)) {
+          const { id } = JSON.parse(text);
+          this.observe('sealed', live.data.code, { id, reason: 'deadline', host });
+        }
+        for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
+      }
     }
     this.scheduleTimers();
   }
 
-  /** A host that connects gets every `timer.fired` it has not confirmed, after its first snapshot. */
+  /** A host that connects gets every `timer.fired` and `sealed.revealed` it has not confirmed, after its first snapshot, in the order they happened. */
   deliverFired(live) {
-    for (const [id, timer] of byDeadline([...live.data.timers].filter(([, timer]) => timer.fired && !timer.acked))) {
-      const text = firedMessage(id, timer);
-      for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
-    }
+    const timers = byDeadline([...live.data.timers].filter(([, timer]) => timer.fired && !timer.acked)).map(([id, timer]) => ({ at: timer.deadline, text: firedMessage(id, timer) }));
+    // Stable: at the same moment a timer comes first.
+    const messages = [...timers, ...unconfirmedSealed(live.data)].sort((a, b) => a.at - b.at);
+    for (const { text } of messages) for (const subscriber of [...live.subscribers]) subscriber.push({ type: 'action', text });
   }
 
   gameData(input, token) {
@@ -717,6 +815,13 @@ export class DevEngine {
       host: live.sessions.has(room.host_hash),
       display: room.config.display_enabled && live.sessions.has(room.display_hash),
       players: Object.fromEntries(room.players.map(player => [player.id, live.sessions.has(player.token_hash)])),
+      // Per connected identity: whether its screen rests (0.11). Only me dev shows it; the room does not.
+      resting: Object.fromEntries(
+        [['host', room.host_hash], ['display', room.display_hash], ...room.players.map(player => [player.id, player.token_hash])].map(([id, key]) => [
+          id,
+          Boolean(key && live.connections.get(live.sessions.get(key))?.peer.resting),
+        ]),
+      ),
     };
   }
 

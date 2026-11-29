@@ -17,6 +17,8 @@ import { validateSetContent } from './schema.mjs';
 export const NAMES = ['Dani', 'Sander', 'Kevin', 'Jelmer', 'Hessel', 'Pim'];
 export const MAX_PHONES = 8;
 const RELOAD_DELAY = 120;
+/** Why an envelope opened, for the terminal. */
+const SEALED_REASONS = { complete: 'iedereen leverde in', deadline: 'de tijd is om', host: 'de spelleider opende hem' };
 
 export async function loadSet(path, metadata, id) {
   const name = basename(path);
@@ -226,6 +228,12 @@ class DevSession {
   observe(type, code, extra) {
     if (type === 'award') this.log(`${extra.player} kreeg ${extra.title}`);
     if (type === 'timer') this.log(extra.host ? `Timer ${extra.id} liep af.` : `Timer ${extra.id} liep af; de spelleider krijgt hem als hij terug is.`);
+    if (type === 'sealed-refused') {
+      this.warn(extra.code === 'sealed_limit'
+        ? `Envelop ${extra.id} kon niet beginnen: de kamer heeft al 8 enveloppen. Wis verwerkte enveloppen met sealed.clear.`
+        : `Envelop ${extra.id} kon niet beginnen: de enveloppen van deze kamer houden de 64 KiB al vast. Wis verwerkte enveloppen met sealed.clear, of vraag een kleinere max_bytes.`);
+    }
+    if (type === 'sealed') this.log(`Envelop ${extra.id} ging open (${SEALED_REASONS[extra.reason] ?? extra.reason})${extra.host ? '.' : '; de spelleider hoort het als hij terug is.'}`);
     if (type === 'leak') this.warn(describeLeak(extra, code === this.code ? null : code));
     if (type === 'leak-notice') this.warn(extra);
     if (code !== this.code) return;
@@ -295,10 +303,12 @@ class DevSession {
           return item ? [{ from, to, value: item.value }] : [];
         }),
       });
-    const seats = [leaked(this.seat('host', 'host', 'Spelleider', this.host.port, presence ? this.host.credential : null, Boolean(presence?.host)), item => item.tv)];
+    // A seat whose game let the screen rest (0.11) and that is still connected.
+    const rests = (seat, id) => Object.assign(seat, { resting: Boolean(seat.connected && id && presence?.resting[id]) });
+    const seats = [rests(leaked(this.seat('host', 'host', 'Spelleider', this.host.port, presence ? this.host.credential : null, Boolean(presence?.host)), item => item.tv), 'host')];
     if (this.display) {
       const credential = presence ? this.display.credential : null;
-      seats.push(leaked(this.seat('display', 'display', 'Scherm', this.display.port, credential, Boolean(presence?.display), presence && !credential ? 'Deze kamer heeft geen scherm.' : null), item => item.display));
+      seats.push(rests(leaked(this.seat('display', 'display', 'Scherm', this.display.port, credential, Boolean(presence?.display), presence && !credential ? 'Deze kamer heeft geen scherm.' : null), item => item.display), 'display'));
     }
     // A player who left can take the seat again while the room lets players join.
     const info = presence ? this.engine.info(this.code) : null;
@@ -312,7 +322,7 @@ class DevSession {
         item => Boolean(id) && item.viewers.includes(id),
       );
       if (left) Object.assign(seat, { left: true, rejoin: joinable && !player.remote });
-      seats.push(seat);
+      seats.push(rests(seat, id));
     });
     return {
       game: { id: metadata.id, title: metadata.title, version: metadata.version, has_display: metadata.has_display, max_players: metadata.max_players },

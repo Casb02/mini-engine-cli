@@ -9,7 +9,7 @@ Met de Mini Engine CLI maak, test en publiceer je je eigen partygames voor Mini 
 
 Documentatie: [docs.miniengine.nl](https://docs.miniengine.nl/publiceren/cli.html). De routes die de CLI gebruikt, staan bij [API: ontwikkelaars](https://docs.miniengine.nl/api/ontwikkelaars.html).
 
-De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini Engine 0.3 of nieuwer; achievements en eigen sets in `manifest.json` hebben Mini Engine 0.5 nodig, afbeeldingen in eigen sets Mini Engine 0.8, de ruimte voor afbeeldingen per account beheren Mini Engine 0.8.1, privégames en uitnodigingen Mini Engine 0.9, en timers en het sjabloon `quiz-regels` Mini Engine 0.10.
+De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini Engine 0.3 of nieuwer; achievements en eigen sets in `manifest.json` hebben Mini Engine 0.5 nodig, afbeeldingen in eigen sets Mini Engine 0.8, de ruimte voor afbeeldingen per account beheren Mini Engine 0.8.1, privégames en uitnodigingen Mini Engine 0.9, timers en het sjabloon `quiz-regels` Mini Engine 0.10, en rustende schermen en verzegelde enveloppen Mini Engine 0.11.
 
 ## Installeren
 
@@ -68,7 +68,7 @@ me game upload --activate
 | `buzzer` | Wie drukt het snelst na het signaal? | `client.realtime` met de `ts` van de server; de host beslist eerlijk |
 | `beurten` | Om de beurt dobbelen; een 1 kost je de punten van die beurt. | Beurten, spelers die weggaan, overslaan na 30 seconden offline |
 | `leeg` | Een kaal begin: lobby, start, één voorbeeldzet en een einde. | Het kleinste rondje van actie naar host naar state |
-| `quiz-regels` | De quiz, met de spelregels als één definitie (vanaf Mini Engine 0.10). | `defineGame` uit de SDK: pure spelregels, `runGame` als scheidsrechter en `testGame` in de tests (met een kopie van de SDK in `types/mini-engine.js`). `me game upload` en `me doctor` waarschuwen als de server ouder is |
+| `quiz-regels` | De quiz, met de spelregels als één definitie (vanaf Mini Engine 0.10). | `defineGame` uit de SDK: pure spelregels, `runGame` als scheidsrechter en `testGame` in de tests (met een kopie van de SDK in `types/`: `mini-engine.js`, en `mini-engine-test.js` met `testGame`). `me game upload` en `me doctor` waarschuwen als de server ouder is |
 
 Elk sjabloon is een werkend spel met `host_modes: ["playing", "tv"]`, spelregels in `assets/logic.js` met tests in `tests/logic.test.mjs`, alle woorden in `assets/texts.js`, een icoon, een README, `jsconfig.json` en `.meignore`.
 
@@ -143,7 +143,7 @@ De CLI bevat de skills uit de Mini Engine SDK voor Claude Code: `build-mini-engi
 
 ```
 ✓ Node.js 22.12.0
-✓ CLI 0.10.0 is de nieuwste versie
+✓ CLI 0.11.0 is de nieuwste versie
 ✓ Server https://miniengine.nl (standaard) is bereikbaar, Mini Engine 0.6.1
 ✗ Geen dev key voor https://miniengine.nl; uploaden kan nog niet. Spelen met me dev lukt wel.
     Vraag een dev key aan wie de server beheert en log in met: me auth

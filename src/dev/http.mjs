@@ -48,6 +48,8 @@ const SHAPES = {
   lifecycle: { status: 'status' },
   award: { player_id: 'string', achievement_id: 'string' },
   timer: { ms: 'u64', data: 'value?' },
+  sealed: { players: 'list?', ms: 'u64?', data: 'value?', reveal: 'reveal?', once: 'bool?', key: 'string?', max_bytes: 'u64?' },
+  submission: { value: 'value' },
 };
 
 const csp = (frameAncestors, frameSrc = "'self'") =>
@@ -382,6 +384,18 @@ export function createApp({ engine, project, session, launcherPort, lanHosts = [
       },
     ],
     ['DELETE', '/api/v1/rooms/:code/timers/:id', ({ code, id }, { req }) => json(200, engine.clearTimer(code, bearer(req), id))],
+    [
+      'PUT',
+      '/api/v1/rooms/:code/sealed/:id',
+      async ({ code, id }, { req }) => json(200, engine.startSealed(code, bearer(req), id, await readBody(req, SHAPES.sealed))),
+    ],
+    ['DELETE', '/api/v1/rooms/:code/sealed/:id', ({ code, id }, { req }) => json(200, engine.clearSealed(code, bearer(req), id))],
+    [
+      'POST',
+      '/api/v1/rooms/:code/sealed/:id/submit',
+      async ({ code, id }, { req }) => json(200, engine.submitSealed(code, bearer(req), id, (await readBody(req, SHAPES.submission)).value)),
+    ],
+    ['POST', '/api/v1/rooms/:code/sealed/:id/reveal', ({ code, id }, { req }) => json(200, engine.revealSealed(code, bearer(req), id))],
     ['GET', '/api/v1/rooms/:code/ws', (_, { req }) => ({ status: 400, type: 'text/plain; charset=utf-8', body: handshakeProblem(req) ?? 'WebSocket request could not be upgraded' })],
     ['GET', '/sdk/mini-engine.js', () => bytes(readFileSync(new URL('dist/mini-engine.js', SDK)), 'text/javascript')],
     ['GET', '/sdk/mini-engine.d.ts', () => bytes(readFileSync(new URL('types/mini-engine.d.ts', SDK)), 'text/plain; charset=utf-8')],
@@ -416,6 +430,10 @@ export function createApp({ engine, project, session, launcherPort, lanHosts = [
   ].map(([method, pattern, handler]) => ({ method, pattern, ...compile(pattern), handler }));
 
   const devRoutes = [
+    // The test entry with testGame, on the overview only: a game refreshes its copy in types/ from here. The engine does not serve
+    // it, so neither does a seat: a page that imports it fails in me dev as it would on the engine.
+    ['GET', '/sdk/mini-engine-test.js', () => bytes(readFileSync(new URL('dist/mini-engine-test.js', SDK)), 'text/javascript')],
+    ['GET', '/sdk/mini-engine-test.d.ts', () => bytes(readFileSync(new URL('types/mini-engine-test.d.ts', SDK)), 'text/plain; charset=utf-8')],
     ['GET', '/__me/launcher.js', () => bytes(web('launcher.js'), 'text/javascript')],
     ['GET', '/__me/launcher.css', () => bytes(web('launcher.css'), 'text/css')],
     ['GET', '/__me/state', () => json(200, session().state())],

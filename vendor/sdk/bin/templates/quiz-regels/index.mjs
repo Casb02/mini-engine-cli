@@ -38,7 +38,7 @@ export default {
     nl: 'De quiz, met de spelregels als één definitie (defineGame); de SDK doet de scheidsrechter.',
     en: 'The quiz, with the rules as one definition (defineGame); the SDK does the refereeing.',
   },
-  /** The scaffold also writes the SDK itself to types/mini-engine.js, so the tests can import testGame. */
+  /** The scaffold also writes the SDK to types/: mini-engine.js, and mini-engine-test.js with testGame for the tests. */
   sdkCopy: true,
   /** runGame and defineGame come with SDK 0.8, which Mini Engine 0.10 serves. */
   engine: '0.10',
@@ -52,7 +52,7 @@ export default {
       app: 'Wat elke pagina toont; `runGame` uit de SDK is de scheidsrechter op de hostpagina',
       files: [
         ['`data.json`', 'De vragen van het spel; alleen de host leest ze'],
-        ['`types/mini-engine.js`', 'Een kopie van de SDK voor de tests (`testGame`); de pagina’s gebruiken die van de server'],
+        ['`types/mini-engine-test.js`', 'Een kopie van de SDK met `testGame`, voor de tests; de pagina’s gebruiken de SDK van de server'],
       ],
       customize: [
         '- De spelregels staan als één definitie in `assets/logic.js`: `setup` maakt de eerste stand, `actions.answer` verwerkt een antwoord, `on.timer` doet de klok en `view` bepaalt wat iedereen ziet (`public`) en wat één speler ziet (`player`). Een regel past de stand aan of weigert met `ctx.reject(\'reden\')`; de speler ziet dan de tekst uit `rejected` in `assets/texts.js`.',
@@ -60,7 +60,7 @@ export default {
         '- De SDK (`runGame` in `assets/app.js`) doet de rest: acties één voor één verwerken, de stand verdelen over `public_state`, `host_state` en `player_states`, de klok, een conflict opnieuw proberen en verder spelen na herladen.',
         '- Eigen vragen: in `data.json` als `{ "question": "vraag | goed antwoord | fout | fout" }`, met `"image": "assets/vragen/1.png"` voor een plaatje. Spelers maken een eigen vragenlijst op `/home/sets`; lokaal proberen met `me dev --set sets/mijn-vragen.json`.',
         '- Met *Iedereen doet mee* heeft het tabblad van de maker de antwoorden in het geheugen. Kies *TV* voor een eerlijke quiz.',
-        '- `types/mini-engine.js` en `types/mini-engine.d.ts` zijn een kopie van de SDK uit de tijd dat je het spel maakte. Werk je de CLI bij, haal ze dan opnieuw op terwijl `me dev` draait: `curl -o types/mini-engine.js http://127.0.0.1:3170/sdk/mini-engine.js` en `curl -o types/mini-engine.d.ts http://127.0.0.1:3170/sdk/mini-engine.d.ts` (de poort die `me dev` toont).',
+        '- `types/` bevat een kopie van de SDK uit de tijd dat je het spel maakte: `mini-engine.js` en `mini-engine.d.ts` (wat de pagina’s van de server krijgen) en `mini-engine-test.js` en `mini-engine-test.d.ts` (dat plus `testGame`, alleen voor de tests). Werk je de CLI bij, haal ze dan alle vier opnieuw op terwijl `me dev` draait: `for f in mini-engine.js mini-engine.d.ts mini-engine-test.js mini-engine-test.d.ts; do curl -so types/$f http://127.0.0.1:3170/sdk/$f; done`. Gebruik het adres achter `Overzicht:` dat `me dev` toont: de stoelen serveren net als de server alleen `mini-engine.js` en `mini-engine.d.ts`.',
       ].join('\n'),
     }),
     en: o => ({
@@ -68,7 +68,7 @@ export default {
       app: 'What each page shows; `runGame` from the SDK is the referee on the host page',
       files: [
         ['`data.json`', 'The game’s questions; only the host reads them'],
-        ['`types/mini-engine.js`', 'A copy of the SDK for the tests (`testGame`); the pages use the server’s'],
+        ['`types/mini-engine-test.js`', 'A copy of the SDK with `testGame`, for the tests; the pages use the server’s SDK'],
       ],
       customize: [
         '- The rules are one definition in `assets/logic.js`: `setup` makes the first state, `actions.answer` handles an answer, `on.timer` runs the clock and `view` decides what everyone sees (`public`) and what one player sees (`player`). A rule changes the state or refuses with `ctx.reject(\'reason\')`; the player then sees the text from `rejected` in `assets/texts.js`.',
@@ -76,7 +76,7 @@ export default {
         '- The SDK (`runGame` in `assets/app.js`) does the rest: handle actions one at a time, split the state over `public_state`, `host_state` and `player_states`, the clock, retry after a conflict and carry on after a reload.',
         '- Your own questions: in `data.json` as `{ "question": "question | right answer | wrong | wrong" }`, with `"image": "assets/questions/1.png"` for a picture. Players make their own list at `/home/sets`; try one locally with `me dev --set sets/my-questions.json`.',
         '- With *Iedereen doet mee* the creator’s tab holds the answers in memory. Pick *TV* for a fair quiz.',
-        '- `types/mini-engine.js` and `types/mini-engine.d.ts` are a copy of the SDK from when you made the game. After updating the CLI, fetch them again while `me dev` runs: `curl -o types/mini-engine.js http://127.0.0.1:3170/sdk/mini-engine.js` and `curl -o types/mini-engine.d.ts http://127.0.0.1:3170/sdk/mini-engine.d.ts` (the port `me dev` shows).',
+        '- `types/` holds a copy of the SDK from when you made the game: `mini-engine.js` and `mini-engine.d.ts` (what the pages get from the server) and `mini-engine-test.js` and `mini-engine-test.d.ts` (that plus `testGame`, for the tests only). After updating the CLI, fetch all four again while `me dev` runs: `for f in mini-engine.js mini-engine.d.ts mini-engine-test.js mini-engine-test.d.ts; do curl -so types/$f http://127.0.0.1:3170/sdk/$f; done`. Use the address after `Overzicht:` that `me dev` shows: like the server, the seats serve only `mini-engine.js` and `mini-engine.d.ts`.',
       ].join('\n'),
     }),
   },
