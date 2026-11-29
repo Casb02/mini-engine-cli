@@ -161,6 +161,11 @@ var getGames = () => new ApiClient().getGames();
 var createRoom = (options) => new ApiClient().createRoom(options);
 var joinRoom = (code, name) => new ApiClient().joinRoom(code, name);
 
+// src/envelope.ts
+function openedEnvelope(id, data, reason, entries, players) {
+  return { id, data, reason, entries, players: [...players], missing: players.filter((player) => !Object.hasOwn(entries, player)) };
+}
+
 // src/client.ts
 var transientReasons = /* @__PURE__ */ new Set(["host_lagged", "heartbeat_timeout", "rate_limit", "server_shutdown"]);
 var transientRefusals = /* @__PURE__ */ new Set(["auth_timeout", "internal_error"]);
@@ -563,9 +568,6 @@ function remember(set, key) {
   set.add(key);
   if (set.size > 1024) set.delete(set.values().next().value);
   return true;
-}
-function openedEnvelope(id, data, reason, entries, players) {
-  return { id, data, reason, entries, players: [...players], missing: players.filter((player) => !Object.hasOwn(entries, player)) };
 }
 function listen(map, name, fn) {
   if (!map.has(name)) map.set(name, /* @__PURE__ */ new Set());
@@ -1076,35 +1078,15 @@ function removeSession(code, role, storage = globalThis.sessionStorage) {
   storage.removeItem(sessionKey(code, role));
 }
 
-// src/game.ts
-var GameRejection = class extends Error {
-  reason;
-  action;
-  details;
-  constructor(reason, { action = "", details = null } = {}) {
-    super(`${action ? `${action}: ` : ""}${reason}`);
-    this.name = "GameRejection";
-    this.reason = reason;
-    this.action = action;
-    this.details = details;
-  }
-};
+// src/internal.ts
 var MAX_STATE_BYTES = 65536;
-var MAX_REALTIME_BYTES = 2048;
-var HOOKS = ["join", "leave", "settings", "timer", "sealed"];
-var NAME = /^[A-Za-z0-9_.-]{1,64}$/;
-var SEAL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
-var SEAL_OPTIONS = ["players", "ms", "data", "reveal", "once", "max_bytes"];
-var MIN_SEAL_MS = 1e3;
-var MAX_SEAL_MS = 6048e5;
-var MAX_SEAL_DATA_BYTES = 256;
-var MAX_SEAL_DEPTH = 64;
+var MAX_JSON_DEPTH = 64;
+var MAX_STATE_DEPTH = MAX_JSON_DEPTH - 1;
+var MAX_TIMER_DEPTH = MAX_JSON_DEPTH - 3;
+var MAX_SEAL_DATA_DEPTH = MAX_JSON_DEPTH - 4;
 var MAX_SUBMISSION_BYTES = 8192;
 var SEAL_KEY = "me:";
-var REJECTED = "me:reject";
-var checked = /* @__PURE__ */ new WeakSet();
 var isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-var toError = (error) => error instanceof Error ? error : new Error(String(error));
 var byteLength = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 function json(value, path, depth = 0, max = 65) {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
@@ -1162,6 +1144,36 @@ function seedOf(seed) {
   for (let i = 0; i < 15; i++) draw(rng);
   return rng;
 }
+var namedSeats = (pending, env) => {
+  const seats = env.players.map((player) => player.id);
+  return pending.start.players ? pending.start.players.filter((player) => seats.includes(player)) : seats;
+};
+var bytes = (update) => byteLength({ public: update.public_state, host: update.host_state ?? null, players: update.player_states ?? {} });
+
+// src/game.ts
+var GameRejection = class extends Error {
+  reason;
+  action;
+  details;
+  constructor(reason, { action = "", details = null } = {}) {
+    super(`${action ? `${action}: ` : ""}${reason}`);
+    this.name = "GameRejection";
+    this.reason = reason;
+    this.action = action;
+    this.details = details;
+  }
+};
+var MAX_REALTIME_BYTES = 2048;
+var HOOKS = ["join", "leave", "settings", "timer", "sealed"];
+var NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+var SEAL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+var SEAL_OPTIONS = ["players", "ms", "data", "reveal", "once", "max_bytes"];
+var MIN_SEAL_MS = 1e3;
+var MAX_SEAL_MS = 6048e5;
+var MAX_SEAL_DATA_BYTES = 256;
+var REJECTED = "me:reject";
+var checked = /* @__PURE__ */ new WeakSet();
+var toError = (error) => error instanceof Error ? error : new Error(String(error));
 function randomWords() {
   const words = new Uint32Array(4);
   if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(words);
@@ -1177,14 +1189,10 @@ function decode(value) {
   if (!isObject(decoded.sealed)) delete decoded.sealed;
   return decoded;
 }
-var namedSeats = (pending, env) => {
-  const seats = env.players.map((player) => player.id);
-  return pending.start.players ? pending.start.players.filter((player) => seats.includes(player)) : seats;
-};
 var emptyEnvelope = (id, pending, players, reason, error) => freeze({ ...openedEnvelope(id, json(pending.start.data ?? null, `sealed ${id} data`), reason, {}, players), ...error ? { error } : {} });
 var sealedOf = (work) => Object.keys(work.sealed).length ? { sealed: work.sealed } : {};
 function envelopeOf(id, live) {
-  return freeze(openedEnvelope(id, json(live.data ?? null, `sealed ${id} data`), live.reason ?? "host", json(live.entries ?? {}, `sealed ${id}`), live.players.map(String)));
+  return freeze(openedEnvelope(id, json(live.data ?? null, `sealed ${id} data`), live.reason ?? "host", json(live.entries ?? {}, `sealed ${id}`, 0, MAX_JSON_DEPTH + 1), live.players.map(String)));
 }
 function context(env, work, action, actor) {
   return Object.freeze({
@@ -1211,7 +1219,7 @@ function context(env, work, action, actor) {
       if (typeof id !== "string" || !NAME.test(id)) throw new TypeError(`ctx.timer: id "${id}" must be 1\u201364 of A\u2013Z a\u2013z 0\u20139 _ . -`);
       if (typeof ms !== "number" || !Number.isFinite(ms)) throw new TypeError(`ctx.timer: ${id} needs a number of ms.`);
       const at = env.now + Math.max(0, Math.round(ms));
-      work.timers[id] = { at, data: json(data, `timer ${id}`) };
+      work.timers[id] = { at, data: json(data, `timer ${id}`, 0, MAX_TIMER_DEPTH) };
       return at;
     },
     clearTimer(id) {
@@ -1235,7 +1243,7 @@ function context(env, work, action, actor) {
       if (typeof once !== "boolean") fail(`${id}.once must be true or false.`);
       let value;
       try {
-        value = json(data, `${id}.data`, 0, MAX_SEAL_DEPTH);
+        value = json(data, `${id}.data`, 0, MAX_SEAL_DATA_DEPTH);
       } catch (error) {
         return fail(toError(error).message);
       }
@@ -1263,7 +1271,7 @@ function apply(env, work, action, actor, call2) {
   try {
     const draft = json(work.state, "state");
     const result = call2(draft, context(env, work, action, actor));
-    work.state = json(result === void 0 ? draft : result, "state");
+    work.state = json(result === void 0 ? draft : result, "state", 0, MAX_STATE_DEPTH);
     return { rejection: null, fault: null };
   } catch (error) {
     Object.assign(work, { rng: saved.rng, timers: saved.timers, effects: work.effects.slice(0, saved.effects), sealed: saved.sealed });
@@ -1342,7 +1350,7 @@ function project(def, stored, env, previous) {
   const ctx = { players: env.players, hostPlayerId: env.hostPlayerId, settings: env.settings, gameData: env.gameData, set: env.set, now: env.now };
   let public_state;
   try {
-    public_state = json(view.public(state, ctx), "public view");
+    public_state = json(view.public(state, ctx), "public view", 0, MAX_JSON_DEPTH);
   } catch (error) {
     faults.push(toError(error));
     public_state = json(previous?.public_state ?? {}, "public_state");
@@ -1351,7 +1359,7 @@ function project(def, stored, env, previous) {
   for (const player of env.players) {
     try {
       const own = view.player?.(state, player.id, ctx);
-      if (own !== void 0) player_states[player.id] = json(own, `view of ${player.id}`);
+      if (own !== void 0) player_states[player.id] = json(own, `view of ${player.id}`, 0, MAX_JSON_DEPTH);
     } catch (error) {
       faults.push(toError(error));
       const kept = previous?.player_states?.[player.id];
@@ -1360,7 +1368,6 @@ function project(def, stored, env, previous) {
   }
   return { layers: { public_state, host_state: stored, player_states }, faults };
 }
-var bytes = (update) => byteLength({ public: update.public_state, host: update.host_state ?? null, players: update.player_states ?? {} });
 function defineGame(definition) {
   if (!isObject(definition)) throw new TypeError("defineGame needs an object: { setup, actions, view }.");
   if (checked.has(definition)) return definition;
@@ -1543,7 +1550,7 @@ function runGame(client, definition, options = {}) {
           gameData: data,
           set: room.set ? freeze({ ...room.set }) : null,
           now: now(),
-          sealed: room.sealed ? freeze(json(room.sealed, "sealed")) : null
+          sealed: room.sealed ? freeze(json(room.sealed, "sealed", 0, MAX_JSON_DEPTH + 3)) : null
         };
         outcome = play(def, stored, env, setup ? { kind: "setup", seed: seedOf(randomWords()) } : input);
       } catch (error) {
@@ -1683,22 +1690,21 @@ function runGame(client, definition, options = {}) {
     }
   };
 }
-var gameInternals = { json, same, freeze, play, project, bytes, byteLength, dataOf, seedOf, namedSeats, MAX_STATE_BYTES, MAX_SUBMISSION_BYTES, MAX_SEAL_DEPTH, SEAL_KEY };
+var __internals = Object.freeze({ play, project });
 export {
   ApiClient,
   GameRejection,
   MiniEngine,
   MiniEngineError,
+  __internals,
   createRoom,
   defineGame,
   endpoint,
-  gameInternals,
   getGames,
   http,
   joinRoom,
   loadSession,
   normalizeCode,
-  openedEnvelope,
   removeSession,
   runGame,
   saveSession,
