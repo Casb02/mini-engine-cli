@@ -37,6 +37,7 @@ Role pages are served from `/api/v1/games/<id>/<role>`, so reference assets with
   "host_modes": ["playing", "tv"],
   "default_host_mode": "playing",
   "icon": "assets/icon.svg",
+  "contents": ["phones", { "kind": "cards", "label": "getalkaarten" }],
   "supports_late_join": false,
   "min_players": 2,
   "max_players": 24,
@@ -65,6 +66,7 @@ Role pages are served from `/api/v1/games/<id>/<role>`, so reference assets with
 | `runtime` | `"host"` (default). `"server"` is only for the built-in games. |
 | `host_modes` / `default_host_mode` | For `runtime: "host"`: any non-empty subset of `["playing", "tv", "moderator"]`, no duplicates; `default_host_mode` must be in it. Omitted → `["moderator"]` / `"moderator"`. `hostless` is refused (`Invalid runtime or unsupported host modes.`): a browser-host game needs its host tab as referee. Party games (board, card, dice, drawing): `["playing", "tv"]` with `"playing"`. A neutral leader (quiz master): `["moderator"]`, optionally with `"playing"`. `playing` needs engine 0.5.1+, `tv` 0.5.2+. |
 | `icon` | Optional (0.5.1+): `"assets/<name>.svg"`. Absent → the engine's own mark (the game's initial on a tile). Rules below. |
+| `contents` | Optional (0.13.2+): what is in the box, 1–6 items from a fixed list of ten kinds. Absent → the open box on `/home/new/<id>` holds cards. Rules below. |
 | `supports_late_join` | Default `true`. Set `false` unless the host logic handles players appearing during `running`. The room still has to opt in with `allow_late_join`. |
 | `default_settings` | Must validate against `settings_schema`. |
 | `achievements` | Optional (0.5+), ≤ 50: `[{id, title, description}]`. `id` `^[a-z0-9][a-z0-9_-]{0,47}$`, unique; `title` 1–60 chars; `description` 1–160 chars; no control characters. Public through `GET /api/v1/games`. The host awards them (see `host-runtime-patterns.md`). |
@@ -72,7 +74,7 @@ Role pages are served from `/api/v1/games/<id>/<role>`, so reference assets with
 
 There is no manifest field to make a game private: `"private": true` in `manifest.json` makes nothing private, so `me dev` and `me game upload` (CLI 0.9+) refuse any `private` there, and Mini Engine 0.9+ refuses an upload whose manifest says `"private": true` without the upload asking for it. Upload with `me game upload --private`, or switch later with `me game private <id>`.
 
-The engine reads only the fields above. Anything else in `manifest.json` is ignored without a warning, so a misspelt field (`achievement`, `setKinds`) silently does nothing: check `curl -s http://127.0.0.1:3170/api/v1/games/<id>` while `me dev` runs (or the server after an upload). A server older than Mini Engine 0.5 ignores `achievements` and `set_kinds` the same way; the game still loads there, without them. One older than 0.5.1 ignores `icon` but refuses `playing` in `host_modes` for a host game; one older than 0.5.2 refuses `tv`.
+The engine reads only the fields above. Anything else in `manifest.json` is ignored without a warning, so a misspelt field (`achievement`, `setKinds`) silently does nothing: check `curl -s http://127.0.0.1:3170/api/v1/games/<id>` while `me dev` runs (or the server after an upload). A server older than Mini Engine 0.5 ignores `achievements` and `set_kinds` the same way; the game still loads there, without them. One older than 0.5.1 ignores `icon` but refuses `playing` in `host_modes` for a host game; one older than 0.5.2 refuses `tv`. One older than 0.13.2 ignores `contents`, and so does CLI 0.11.0; CLI 0.11.1 and the server from 0.13.2 check it.
 
 ## host_modes: who the creator is
 
@@ -99,6 +101,37 @@ The person creating the room picks one of the declared modes in the create form;
 
 `GET /api/v1/games` and `GET /api/v1/games/<id>` return `icon` as declared (omitted when absent). `/home`, the games list and the create form load it from `/games/<id>/<icon>?v=<version>` as `<img alt="">` in a 52 px tile; a private game (Mini Engine 0.9+) also gets `icon_data`, the same icon as a `data:` URL, which those pages use instead. Draw it as a square `viewBox="0 0 48 48"`, a full tile with its own background (`rx="12"`), one or two simple shapes in the game's colours; no text, no external references, no fonts.
 
+## contents: what is in the box (0.13.2+)
+
+```json
+"contents": ["board", { "kind": "dice", "count": 2 }, { "kind": "pawns", "label": "huizen en hotels" }]
+```
+
+On `/home/new/<id>` the box lies open. The site draws the first four items in it, next to the rules sheet, and writes the line *In de doos: …* under it. Without `contents` the box holds cards and there is no line, so a game without cards (a phone-only game, a dice game) should say what it has.
+
+| Rule | Detail |
+| --- | --- |
+| Shape | A list of 1–6 items. An item is a kind (`"board"`) or an object `{kind, count?, label?}`; no other keys. |
+| `kind` | One of the ten below, each at most once. Most important first: the site draws the first four. |
+| `count` | An integer 1–999: how many there are in the box, for the whole game. Only when the number is fixed (2 dice, 108 cards); leave it out when it depends on the players or the settings. |
+| `label` | 1–24 characters, no control characters (so no newline). For something specific: it replaces the name in the line (`"huizen en hotels"`, `"vraagkaarten"`); the drawing stays the kind's. Write it in the language of `title` and `description`. |
+| Error | `manifest.json: contents[2]: onbekend onderdeel "card". Kies uit: phones, controllers, cards, …` from `me dev` and `me game upload` (CLI 0.11.1+); 400 `invalid_request` from the server (0.13.2+). |
+
+| `kind` | The site shows |
+| --- | --- |
+| `phones` | telefoons |
+| `controllers` | controllers |
+| `cards` | kaarten |
+| `dice` | dobbelstenen |
+| `board` | speelbord |
+| `pawns` | pionnen |
+| `tiles` | tegels |
+| `money` | speelgeld |
+| `drawing_sheet` | tekenvel |
+| `timer` | zandloper |
+
+The rules sheet is always in the box; it is not a kind. `GET /api/v1/games` and `GET /api/v1/games/<id>` return `contents` normalized, every item an object (`[{"kind":"board"},{"kind":"dice","count":2},{"kind":"pawns","label":"huizen en hotels"}]`), and leave it out when the manifest has none. A release stored with an invalid list still loads, without the field (the server logs a WARN). In TypeScript: `Manifest.contents?: ContentEntry[]` with `ContentKind` and `ContentItem` (SDK 0.9.1+). Every scaffold declares it; change it to what your game has.
+
 ## Settings are fixed once people play
 
 Settings are chosen in the create form (from `settings_schema`, starting at `default_settings`). In the game, show them as plain text, such as a short "Rules: 5 rounds, changing your vote allowed" line, and offer no controls to change them. `setSettings` stays in the API for the rare game that truly needs it, but changing the rules while people play makes a game unfair, and a form that re-renders from every snapshot easily loses the click.
@@ -109,6 +142,7 @@ Settings are chosen in the create form (from `settings_schema`, starting at `def
 - Property keys allowed: `type`, `enum`, `minimum`, `maximum`, `maxLength`, `title`, `description`, `default`. Anything else (`$ref`, `pattern`, `items`, `minLength`, nested objects, arrays) makes `me dev`, `me game upload` and the server refuse the game: `Unsupported settings schema feature: <key>`.
 - `type` ∈ `integer`, `number`, `string`, `boolean`. `minimum`/`maximum` only on numeric types (and `min ≤ max`); `maxLength` only on strings; `enum` non-empty, no duplicates, every value valid for the type.
 - `title`/`description` must be strings; `/home` uses them to label the settings form.
+- Property names (the keys of `properties`, here and in a set kind's schema, also inside `items`) match `^[A-Za-z0-9_-]{1,64}$` (Mini Engine 0.13+, CLI 0.11.1+): `aantal_rondes`, not `aantal rondes`. Otherwise: `settings_schema, instelling "aantal rondes": een sleutel bestaat uit 1–64 letters, cijfers, _ of -.` `me dev`, `me game upload` and the server refuse the game; a release stored before 0.13 keeps loading.
 - Settings objects are ≤ 8 KiB. `setSettings` replaces the whole object and is validated against the schema; when creating a room, given settings are merged over `default_settings`.
 
 ## data.json (private game data)

@@ -66,6 +66,7 @@ export default {
       description: nl
         ? 'Iedereen houdt de vinger klaar. Wie na het signaal als eerste drukt, krijgt een punt.'
         : 'Everyone keeps a finger ready. Whoever presses first after the signal gets a point.',
+      contents: [{ kind: 'phones', label: 'buzzers' }],
       default_settings: { rounds: 5 },
       settings_schema: {
         type: 'object',

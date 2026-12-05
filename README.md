@@ -9,7 +9,7 @@ Met de Mini Engine CLI maak, test en publiceer je je eigen partygames voor Mini 
 
 Documentatie: [docs.miniengine.nl](https://docs.miniengine.nl/publiceren/cli.html). De routes die de CLI gebruikt, staan bij [API: ontwikkelaars](https://docs.miniengine.nl/api/ontwikkelaars.html).
 
-De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini Engine 0.3 of nieuwer; achievements en eigen sets in `manifest.json` hebben Mini Engine 0.5 nodig, afbeeldingen in eigen sets Mini Engine 0.8, de ruimte voor afbeeldingen per account beheren Mini Engine 0.8.1, privégames en uitnodigingen Mini Engine 0.9, timers en het sjabloon `quiz-regels` Mini Engine 0.10, en rustende schermen en verzegelde enveloppen Mini Engine 0.11.
+De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini Engine 0.3 of nieuwer; achievements en eigen sets in `manifest.json` hebben Mini Engine 0.5 nodig, afbeeldingen in eigen sets Mini Engine 0.8, de ruimte voor afbeeldingen per account beheren Mini Engine 0.8.1, privégames en uitnodigingen Mini Engine 0.9, timers en het sjabloon `quiz-regels` Mini Engine 0.10, rustende schermen en verzegelde enveloppen Mini Engine 0.11, en wat er in de doos zit (`contents`) Mini Engine 0.13.2.
 
 ## Installeren
 
@@ -143,7 +143,7 @@ De CLI bevat de skills uit de Mini Engine SDK voor Claude Code: `build-mini-engi
 
 ```
 ✓ Node.js 22.12.0
-✓ CLI 0.11.0 is de nieuwste versie
+✓ CLI 0.11.1 is de nieuwste versie
 ✓ Server https://miniengine.nl (standaard) is bereikbaar, Mini Engine 0.6.1
 ✗ Geen dev key voor https://miniengine.nl; uploaden kan nog niet. Spelen met me dev lukt wel.
     Vraag een dev key aan wie de server beheert en log in met: me auth
@@ -319,7 +319,7 @@ ontwerp/
 assets/**/*.wav
 ```
 
-Symlinks worden geweigerd. Voordat er iets verstuurd wordt, controleert de CLI de limieten van de server: maximaal 4096 bestanden, 2 MiB per bestand, 10 MiB in totaal, paden tot 255 bytes en 32 niveaus diep. Ook controleert hij dat de game `runtime: "host"` gebruikt, dat `host_modes` een of meer van `"playing"`, `"tv"` en `"moderator"` bevat (`"hostless"` is alleen voor ingebouwde games) met `default_host_mode` daarin, dat een eventueel `icon` klopt (zie hieronder), dat er geen `private` in het manifest staat (zie [Privégames](#privégames)) en dat `host.html` en `player.html` (en `display.html` als `has_display` aan staat) bestaan. Met `--dry-run` zie je wat er mee zou gaan.
+Symlinks worden geweigerd. Voordat er iets verstuurd wordt, controleert de CLI de limieten van de server: maximaal 4096 bestanden, 2 MiB per bestand, 10 MiB in totaal, paden tot 255 bytes en 32 niveaus diep. Ook controleert hij dat de game `runtime: "host"` gebruikt, dat `host_modes` een of meer van `"playing"`, `"tv"` en `"moderator"` bevat (`"hostless"` is alleen voor ingebouwde games) met `default_host_mode` daarin, dat een eventueel `icon` klopt (zie hieronder), dat `contents` klopt (zie [Wat er in de doos zit](#wat-er-in-de-doos-zit)), dat er geen `private` in het manifest staat (zie [Privégames](#privégames)) en dat `host.html` en `player.html` (en `display.html` als `has_display` aan staat) bestaan. Met `--dry-run` zie je wat er mee zou gaan.
 
 De eerste versie van een nieuwe game wordt meteen actief: hij staat dan voor iedereen op de startpagina van die server, tenzij je uploadt met `--private`. `me game upload` zegt dat er na de eerste upload bij, met het adres om een kamer te maken. Latere versies worden alleen actief met `--activate` of `me game activate`. Een room houdt de versie waarmee hij begon, ook als je intussen een andere versie activeert; zo'n versie staat in `me game versions` als in gebruik en kan pas weg als de room klaar is. Per account kun je 10 games hebben en per game 10 versies bewaren; ruim oude versies op met `me game prune`.
 
@@ -359,6 +359,28 @@ Een gezelschapsspel (bord, kaart, dobbel, tekenen) zet `host_modes: ["playing", 
 
 Een game kan een eigen icoon meenemen: `"icon": "assets/icoon.svg"`. Voor het uploaden controleert de CLI dezelfde regels als de engine: het pad begint met `assets/` en eindigt op `.svg`, het bestand zit in de upload, is hoogstens 64 KiB en geldige UTF-8, bevat `<svg` en bevat geen `<script`, `<foreignObject`, `javascript:` of `on…=`-attributen (hoofdletters maken niet uit). Maak het vierkant (`viewBox="0 0 48 48"`), met een eigen achtergrond (`rx="12"`), een of twee eenvoudige vormen in de kleuren van je game, zonder tekst, lettertypen of externe verwijzingen.
 
+### Wat er in de doos zit
+
+Sinds Mini Engine 0.13.2 zegt `contents` wat er in de doos zit. Op de pagina van een nieuwe kamer (`/home/new/<id>`) ligt de doos open. De site tekent de eerste vier onderdelen erin, met de regel *In de doos: …* eronder. Zonder `contents` zitten er kaarten in de doos en staat er geen regel.
+
+```json
+"contents": ["board", { "kind": "dice", "count": 2 }, { "kind": "pawns", "label": "huizen en hotels" }]
+```
+
+- Een lijst van 1 tot 6 onderdelen, het belangrijkste eerst. Een onderdeel is een naam (`"board"`) of een object met `kind` en eventueel `count` en `label`, zonder andere sleutels.
+- De tien namen: `phones` (telefoons), `controllers`, `cards` (kaarten), `dice` (dobbelstenen), `board` (speelbord), `pawns` (pionnen), `tiles` (tegels), `money` (speelgeld), `drawing_sheet` (tekenvel) en `timer` (zandloper). Elke naam mag er één keer in.
+- `count` is een geheel getal van 1 tot 999: het aantal in de doos. Geef het alleen als het vast is, niet als het van de spelers of de instellingen afhangt.
+- `label` heeft 1 tot 24 tekens, zonder regeleinde. Het vervangt de naam in de regel, voor iets specifieks zoals `huizen en hotels`; de tekening blijft die van `kind`.
+
+`me game upload`, `me dev` en `me doctor` controleren dezelfde regels als de engine, met bijvoorbeeld:
+
+```text
+Fout: manifest.json: contents[2]: onbekend onderdeel "card". Kies uit: phones, controllers, cards, dice, board, pawns, tiles, money, drawing_sheet, timer.
+Bedoel je "cards"?
+```
+
+`me dev` geeft het veld in `/api/v1/games` terug zoals de engine: elk onderdeel als object (`{"kind": "board"}`). Een spel van `me init` of `me game new` heeft al een `contents`; pas het aan naar wat er in jouw spel zit. Een server ouder dan 0.13.2 en CLI 0.11.0 negeren het veld.
+
 ### Achievements en eigen sets
 
 Sinds Mini Engine 0.5 kan `manifest.json` twee lijsten bevatten:
@@ -380,7 +402,7 @@ Sinds Mini Engine 0.5 kan `manifest.json` twee lijsten bevatten:
 ]
 ```
 
-Voor het uploaden controleert de CLI de vorm: een `id` heeft 1 tot 48 kleine letters, cijfers, `_` of `-`, begint met een letter of cijfer en komt per lijst één keer voor; een titel heeft 1 tot 60 tekens en een beschrijving 1 tot 160, zonder regeleinden; `schema` is een object. Of het schema zelf klopt, controleert de server bij de upload; `me dev` controleert het al met dezelfde regels. Een tekstveld kan een afbeelding zijn met `"format": "image"` (vanaf Mini Engine 0.8); dan horen `minLength`, `maxLength` en `enum` er niet bij. Zie [Afbeeldingen in een eigen set](#afbeeldingen-in-een-eigen-set).
+Voor het uploaden controleert de CLI de vorm: een `id` heeft 1 tot 48 kleine letters, cijfers, `_` of `-`, begint met een letter of cijfer en komt per lijst één keer voor; een titel heeft 1 tot 60 tekens en een beschrijving 1 tot 160, zonder regeleinden; `schema` is een object. Sinds CLI 0.11.1 controleert hij ook de sleutelregel van Mini Engine 0.13: elke naam in `properties`, in `settings_schema` en in het schema van een soort set (ook binnen `items`), voldoet aan `^[A-Za-z0-9_-]{1,64}$`. Dus `aantal_rondes` en niet `aantal rondes`; de `title` mag wel spaties hebben. Anders stoppen `me game upload`, `me dev` en `me doctor` met bijvoorbeeld `manifest.json: settings_schema, instelling "aantal rondes": een sleutel bestaat uit 1–64 letters, cijfers, _ of -.` Of het schema zelf klopt, controleert de server bij de upload; `me dev` controleert het al met dezelfde regels. Een tekstveld kan een afbeelding zijn met `"format": "image"` (vanaf Mini Engine 0.8); dan horen `minLength`, `maxLength` en `enum` er niet bij. Zie [Afbeeldingen in een eigen set](#afbeeldingen-in-een-eigen-set).
 
 Het overzicht na de upload en `me game upload --dry-run` tonen welke achievements en soorten sets de game heeft. Draait de server een versie ouder dan 0.5, dan krijg je voor het uploaden een waarschuwing: zo'n server negeert deze velden. Gebruikt een soort set afbeeldingen en draait de server een versie ouder dan 0.8, dan waarschuwt de CLI ook: zo'n server weigert dat schema. De upload gaat in beide gevallen wel door.
 

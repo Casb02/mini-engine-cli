@@ -85,6 +85,7 @@ export default {
       description: nl
         ? 'Meerkeuzevragen op tijd. Wie de meeste goed heeft, wint. Speel met de vragen van het spel of met een eigen vragenlijst.'
         : 'Multiple-choice questions against the clock. Most right answers wins. Play with the game’s questions or your own list.',
+      contents: [{ kind: 'cards', label: nl ? 'vraagkaarten' : 'question cards' }, 'timer'],
       default_settings: { count: 8, seconds: 20 },
       settings_schema: {
         type: 'object',

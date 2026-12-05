@@ -39,6 +39,12 @@ function readList(manifest, name, fields) {
   });
 }
 
+/** An item of `contents` the way the engine lists it: always an object, with kind, count and label in that order. */
+const contentItem = item =>
+  typeof item === 'string'
+    ? { kind: item }
+    : { kind: item.kind, ...(Object.hasOwn(item, 'count') ? { count: item.count } : {}), ...(Object.hasOwn(item, 'label') ? { label: item.label } : {}) };
+
 export function engineMetadata(manifest) {
   let metadata;
   try {
@@ -60,6 +66,8 @@ export function engineMetadata(manifest) {
       set_kinds: readList(manifest, 'set_kinds', { id: 'string', title: 'string', description: 'string', schema: 'value' }),
     };
     if (Object.hasOwn(manifest, 'icon') && manifest.icon !== null) metadata.icon = readField(manifest, 'icon', 'string');
+    // checkManifest already checked it; the engine (0.13.2+) lists every item as an object.
+    if (Array.isArray(manifest.contents)) metadata.contents = manifest.contents.map(contentItem);
   } catch (error) {
     throw refused(`Invalid manifest for ${manifest.id}: ${error.message}`);
   }
