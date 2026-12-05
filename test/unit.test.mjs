@@ -289,6 +289,28 @@ describe('packing', () => {
     refused({ set_kinds: [{ id: 'bord', title: 'Eigen bord', schema: {} }] }, /set_kinds\[0\] moet een object zijn met id, title, description \(tekst\) en schema/);
   });
 
+  test('refuses settings and set keys that are not plain, like Mini Engine 0.13', () => {
+    const paths = ['manifest.json', 'host.html', 'player.html'];
+    const schema = properties => ({ type: 'object', properties, additionalProperties: false });
+    const kind = inner => ({ id: 'vragen', title: 'Vragen', description: 'Een eigen vragenlijst.', schema: inner });
+    const ok = fields => checkManifest(manifest(fields), paths);
+    const refused = (fields, message) => assert.throws(() => checkManifest(manifest(fields), paths), error => error.message === message, message);
+    const rule = 'een sleutel bestaat uit 1–64 letters, cijfers, _ of -.';
+
+    ok({ settings_schema: schema({ aantal_rondes: { type: 'integer' }, 'Vlag-2': { type: 'boolean' }, ['x'.repeat(64)]: { type: 'string' } }) });
+    ok({ set_kinds: [kind(schema({ lijst: { type: 'array', items: schema({ vraag_1: { type: 'string' } }) } }))] });
+    refused({ settings_schema: schema({ 'vlag aan': { type: 'boolean' } }) }, `manifest.json: settings_schema, instelling "vlag aan": ${rule}`);
+    refused({ settings_schema: schema({ ['x'.repeat(65)]: { type: 'string' } }) }, `manifest.json: settings_schema, instelling "${'x'.repeat(65)}": ${rule}`);
+    refused({ settings_schema: schema({ '': { type: 'string' } }) }, `manifest.json: settings_schema, instelling "": ${rule}`);
+    for (const key of ['ronde.tijd', 'tijd:s', 'één', 'a/b']) refused({ settings_schema: schema({ [key]: { type: 'string' } }) }, `manifest.json: settings_schema, instelling ${JSON.stringify(key)}: ${rule}`);
+    // Like the engine: the keys of an object sorted, each key before what is inside it, then the items.
+    refused({ settings_schema: schema({ 'z z': { type: 'string' }, 'a a': { type: 'string' } }) }, `manifest.json: settings_schema, instelling "a a": ${rule}`);
+    refused({ set_kinds: [kind(schema({ lijst: { type: 'array', items: schema({ 'twee woorden': { type: 'string' } }) } }))] }, `manifest.json: set-soort vragen, veld "twee woorden": ${rule}`);
+    refused({ set_kinds: [kind(schema({ 'b b': schema({ 'a a': { type: 'string' } }) }))] }, `manifest.json: set-soort vragen, veld "b b": ${rule}`);
+    refused({ settings_schema: schema({ 'vlag aan': { type: 'boolean' } }), set_kinds: [kind(schema({ 'twee woorden': { type: 'string' } }))] }, `manifest.json: settings_schema, instelling "vlag aan": ${rule}`);
+    assert.throws(() => ok({ settings_schema: schema({ 'vlag aan': { type: 'boolean' } }) }), error => /aantal_rondes/.test(error.hint));
+  });
+
   test('a scaffolded game packs without its editor files', async () => {
     const { directory } = await scaffoldGame('ja-of-nee', join(home, 'ja-of-nee'));
     const pack = await packGame(directory);

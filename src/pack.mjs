@@ -194,6 +194,44 @@ function checkIcon(manifest, paths, contentOf) {
   if (found) throw new CliError(`manifest.json: icon ${icon} bevat ${found[1]}. Een icoon mag geen scripts bevatten.`);
 }
 
+/** `^[A-Za-z0-9_-]{1,64}$`: a key a game names a setting or a set field with (Mini Engine 0.13). */
+export const KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+// The first key in a set schema that is not plain, in the engine's order: per object its keys
+// sorted, each key before what is inside it, then the items of an array.
+function schemaKey(schema) {
+  if (!isObject(schema)) return undefined;
+  if (isObject(schema.properties)) {
+    for (const key of Object.keys(schema.properties).sort()) {
+      if (!KEY_PATTERN.test(key)) return key;
+      const found = schemaKey(schema.properties[key]);
+      if (found !== undefined) return found;
+    }
+  }
+  return schemaKey(schema.items);
+}
+
+// Since Mini Engine 0.13 an upload with such a key fails: the pages build ids, names and labels
+// from these keys. A release stored before that keeps loading on the server.
+function checkKeys(manifest) {
+  const rule = 'een sleutel bestaat uit 1–64 letters, cijfers, _ of -.';
+  const properties = manifest.settings_schema?.properties;
+  const setting = isObject(properties) ? Object.keys(properties).sort().find(key => !KEY_PATTERN.test(key)) : undefined;
+  if (setting !== undefined) {
+    throw new CliError(`manifest.json: settings_schema, instelling ${JSON.stringify(setting)}: ${rule}`, {
+      hint: 'Hernoem de sleutel, bijvoorbeeld "aantal rondes" naar "aantal_rondes", ook in default_settings en in je code. De titel mag spaties houden.',
+    });
+  }
+  for (const kind of Array.isArray(manifest.set_kinds) ? manifest.set_kinds : []) {
+    const key = isObject(kind) ? schemaKey(kind.schema) : undefined;
+    if (key !== undefined) {
+      throw new CliError(`manifest.json: set-soort ${kind.id}, veld ${JSON.stringify(key)}: ${rule}`, {
+        hint: 'Hernoem het veld, ook in data.json en in je code. De titel mag spaties houden.',
+      });
+    }
+  }
+}
+
 export function declared(manifest) {
   const pick = entries => (Array.isArray(entries) ? entries.map(({ id, title, description }) => ({ id, title, description })) : []);
   return { achievements: pick(manifest.achievements), set_kinds: pick(manifest.set_kinds) };
@@ -224,6 +262,7 @@ export function checkManifest(text, paths, contentOf = () => undefined) {
   }
   checkHostModes(manifest);
   checkDeclarations(manifest);
+  checkKeys(manifest);
   const required = ['host.html', 'player.html', ...(manifest.has_display ? ['display.html'] : [])];
   const missing = required.filter(name => !paths.includes(name));
   if (missing.length) throw new CliError(`Ontbrekende bestanden: ${missing.join(', ')}`);
