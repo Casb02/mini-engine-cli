@@ -311,6 +311,56 @@ describe('packing', () => {
     assert.throws(() => ok({ settings_schema: schema({ 'vlag aan': { type: 'boolean' } }) }), error => /aantal_rondes/.test(error.hint));
   });
 
+  test('checks what is in the box (contents) like Mini Engine 0.13.2', () => {
+    const paths = ['manifest.json', 'host.html', 'player.html'];
+    const ok = contents => checkManifest(manifest({ contents }), paths);
+    const refused = (contents, message, hint) =>
+      assert.throws(() => ok(contents), error => error.message === message && (hint === undefined || error.hint === hint), message);
+    const choose = 'Kies uit: phones, controllers, cards, dice, board, pawns, tiles, money, drawing_sheet, timer.';
+
+    assert.deepEqual(ok(['board', { kind: 'dice', count: 2 }, { kind: 'pawns', label: 'huizen en hotels' }]).contents[1], { kind: 'dice', count: 2 });
+    ok(['phones', 'controllers', 'cards', 'dice', 'board', 'pawns']);
+    ok(['tiles', 'money', 'drawing_sheet', 'timer']);
+    ok([{ kind: 'cards', count: 999, label: '🃏'.repeat(24) }, { kind: 'dice', count: 1 }]);
+    assert.equal(checkManifest(manifest(), paths).contents, undefined, 'without contents the box holds cards');
+
+    refused(['board', 'dice', 'card'], `manifest.json: contents[2]: onbekend onderdeel "card". ${choose}`, 'Bedoel je "cards"?');
+    refused(['Drawing-Sheet'], `manifest.json: contents[0]: onbekend onderdeel "Drawing-Sheet". ${choose}`, 'Bedoel je "drawing_sheet"?');
+    refused([{ kind: 'meeple' }], `manifest.json: contents[0]: onbekend onderdeel "meeple". ${choose}`, undefined);
+    refused([{ kind: 7 }], `manifest.json: contents[0]: onbekend onderdeel 7. ${choose}`);
+    refused([{ count: 2 }], `manifest.json: contents[0]: kind ontbreekt. ${choose}`);
+    refused([], 'manifest.json: contents is een lijst van 1 tot 6 onderdelen (nu 0).');
+    refused(['phones', 'controllers', 'cards', 'dice', 'board', 'pawns', 'tiles'], 'manifest.json: contents is een lijst van 1 tot 6 onderdelen (nu 7).');
+    refused('cards', 'manifest.json: contents is een lijst van 1 tot 6 onderdelen.');
+    refused(null, 'manifest.json: contents is een lijst van 1 tot 6 onderdelen.');
+    refused({ kind: 'cards' }, 'manifest.json: contents is een lijst van 1 tot 6 onderdelen.');
+    refused([3], 'manifest.json: contents[0]: een onderdeel is een naam zoals "dice", of een object met kind, count en label.');
+    refused([['dice']], 'manifest.json: contents[0]: een onderdeel is een naam zoals "dice", of een object met kind, count en label.');
+    refused(['dice', { kind: 'dice', count: 2 }], 'manifest.json: contents[1]: dice staat al eerder in contents; elk onderdeel mag er één keer in.');
+    refused([{ kind: 'dice', colour: 'rood' }], 'manifest.json: contents[0]: "colour" hoort hier niet; een onderdeel heeft alleen kind, count en label.');
+    for (const count of [0, 1000, 1.5, -2, '2', null]) {
+      refused([{ kind: 'dice', count }], 'manifest.json: contents[0]: count is een geheel getal van 1 tot 999, het aantal in de doos.');
+    }
+    for (const label of ['', '   ', 'x'.repeat(25), 'huizen\nhotels', 'tab\there', 7, null]) {
+      refused([{ kind: 'pawns', label }], 'manifest.json: contents[0]: label heeft 1 tot 24 tekens, zonder regeleinde.');
+    }
+  });
+
+  test('me dev lists contents the way the engine does: every item an object', async () => {
+    const dir = await gameDir('doos', {
+      'manifest.json': JSON.stringify({
+        id: 'doos', title: 'Doos', description: 'Een doos.', version: '1.0.0', runtime: 'host', host_modes: ['moderator'], default_host_mode: 'moderator',
+        min_players: 1, max_players: 4, has_display: false, default_settings: {}, settings_schema: { type: 'object', properties: {}, additionalProperties: false },
+        contents: ['board', { label: 'huizen en hotels', kind: 'pawns' }, { kind: 'dice', count: 2 }],
+      }),
+    });
+    const pkg = await loadPackage(dir);
+    assert.deepEqual(pkg.metadata.contents, [{ kind: 'board' }, { kind: 'pawns', label: 'huizen en hotels' }, { kind: 'dice', count: 2 }]);
+    assert.deepEqual(Object.keys(pkg.metadata.contents[1]), ['kind', 'label']);
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify({ ...JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')), contents: undefined }));
+    assert.equal(Object.hasOwn((await loadPackage(dir)).metadata, 'contents'), false, 'without the field it is left out');
+  });
+
   test('a scaffolded game packs without its editor files', async () => {
     const { directory } = await scaffoldGame('ja-of-nee', join(home, 'ja-of-nee'));
     const pack = await packGame(directory);

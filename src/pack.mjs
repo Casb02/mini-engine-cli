@@ -12,6 +12,9 @@ export const MAX_ACHIEVEMENTS = 50;
 export const MAX_SET_KINDS = 4;
 export const HOST_MODES = ['moderator', 'playing', 'tv'];
 export const ICON_BYTES = 64 * 1024;
+/** What can be in the box (Mini Engine 0.13.2), in the order the errors list them. */
+export const CONTENT_KINDS = ['phones', 'controllers', 'cards', 'dice', 'board', 'pawns', 'tiles', 'money', 'drawing_sheet', 'timer'];
+export const MAX_CONTENTS = 6;
 
 export function compileIgnore(line) {
   let pattern = line.trim();
@@ -194,6 +197,55 @@ function checkIcon(manifest, paths, contentOf) {
   if (found) throw new CliError(`manifest.json: icon ${icon} bevat ${found[1]}. Een icoon mag geen scripts bevatten.`);
 }
 
+const CONTENT_KEYS = ['kind', 'count', 'label'];
+const CONTENT_EXAMPLE = 'Bijvoorbeeld: "contents": ["board", { "kind": "dice", "count": 2 }, { "kind": "pawns", "label": "huizen en hotels" }]';
+
+/** The kind someone probably meant: the same word in another case, singular or with another separator. */
+function meantKind(kind) {
+  const plain = word => word.toLowerCase().replace(/[\s_-]/g, '');
+  return CONTENT_KINDS.find(known => plain(known) === plain(kind) || plain(known) === `${plain(kind)}s`);
+}
+
+// What is in the box, as the engine checks it at an upload (Mini Engine 0.13.2). An older engine
+// ignores the field, so a mistake here would only show once the server is updated.
+function checkContents(manifest) {
+  if (!Object.hasOwn(manifest, 'contents')) return;
+  const contents = manifest.contents;
+  if (!Array.isArray(contents) || contents.length < 1 || contents.length > MAX_CONTENTS) {
+    const now = Array.isArray(contents) ? ` (nu ${contents.length})` : '';
+    throw new CliError(`manifest.json: contents is een lijst van 1 tot ${MAX_CONTENTS} onderdelen${now}.`, {
+      hint: Array.isArray(contents) && contents.length ? `Noem de ${MAX_CONTENTS} belangrijkste; de site tekent er vier.` : `${CONTENT_EXAMPLE}. Zonder contents zitten er kaarten in de doos.`,
+    });
+  }
+  const choose = `Kies uit: ${CONTENT_KINDS.join(', ')}.`;
+  const seen = new Set();
+  contents.forEach((item, index) => {
+    const at = `manifest.json: contents[${index}]`;
+    if (typeof item !== 'string' && !isObject(item)) {
+      throw new CliError(`${at}: een onderdeel is een naam zoals "dice", of een object met kind, count en label.`, { hint: CONTENT_EXAMPLE });
+    }
+    if (isObject(item)) {
+      const extra = Object.keys(item).find(key => !CONTENT_KEYS.includes(key));
+      if (extra !== undefined) throw new CliError(`${at}: ${JSON.stringify(extra)} hoort hier niet; een onderdeel heeft alleen kind, count en label.`);
+      if (!Object.hasOwn(item, 'kind')) throw new CliError(`${at}: kind ontbreekt. ${choose}`);
+    }
+    const kind = typeof item === 'string' ? item : item.kind;
+    if (typeof kind !== 'string' || !CONTENT_KINDS.includes(kind)) {
+      const meant = typeof kind === 'string' ? meantKind(kind) : undefined;
+      throw new CliError(`${at}: onbekend onderdeel ${JSON.stringify(kind)}. ${choose}`, meant ? { hint: `Bedoel je "${meant}"?` } : {});
+    }
+    if (seen.has(kind)) throw new CliError(`${at}: ${kind} staat al eerder in contents; elk onderdeel mag er één keer in.`);
+    seen.add(kind);
+    if (!isObject(item)) return;
+    if (Object.hasOwn(item, 'count') && !(Number.isInteger(item.count) && item.count >= 1 && item.count <= 999)) {
+      throw new CliError(`${at}: count is een geheel getal van 1 tot 999, het aantal in de doos.`, { hint: 'Hangt het aantal af van de spelers of de instellingen? Laat count dan weg.' });
+    }
+    if (Object.hasOwn(item, 'label') && !(typeof item.label === 'string' && manifestText(item.label, 24))) {
+      throw new CliError(`${at}: label heeft 1 tot 24 tekens, zonder regeleinde.`);
+    }
+  });
+}
+
 /** `^[A-Za-z0-9_-]{1,64}$`: a key a game names a setting or a set field with (Mini Engine 0.13). */
 export const KEY_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -263,6 +315,7 @@ export function checkManifest(text, paths, contentOf = () => undefined) {
   checkHostModes(manifest);
   checkDeclarations(manifest);
   checkKeys(manifest);
+  checkContents(manifest);
   const required = ['host.html', 'player.html', ...(manifest.has_display ? ['display.html'] : [])];
   const missing = required.filter(name => !paths.includes(name));
   if (missing.length) throw new CliError(`Ontbrekende bestanden: ${missing.join(', ')}`);

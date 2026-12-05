@@ -414,7 +414,7 @@ describe('me dev lets the host of a browser-host game play along', { skip: PARIT
       return;
     }
     ({ home, cleanup } = await tempHome());
-    const dir = await writeGame(home, 'meespelen', manifest => ({ ...manifest, host_modes: ['moderator', 'playing'], default_host_mode: 'playing', icon: 'assets/icoon.svg', achievements: [{ id: 'winnaar', title: 'Winnaar', description: 'Win de stemming.' }] }));
+    const dir = await writeGame(home, 'meespelen', manifest => ({ ...manifest, host_modes: ['moderator', 'playing'], default_host_mode: 'playing', icon: 'assets/icoon.svg', contents: ['board', { kind: 'dice', count: 2 }], achievements: [{ id: 'winnaar', title: 'Winnaar', description: 'Win de stemming.' }] }));
     await writeFile(join(dir, 'assets', 'icoon.svg'), ICON);
     dev = await startDev(['meespelen', '--port', '0', '--players', '1'], { home }).ready();
     base = dev.url;
@@ -435,10 +435,13 @@ describe('me dev lets the host of a browser-host game play along', { skip: PARIT
   const host = () => new ApiClient({ baseUrl: base, accountToken: HOST_ACCOUNT });
   const player = index => new ApiClient({ baseUrl: base, accountToken: PLAYER_ACCOUNTS[index] });
 
-  test('the games listing carries the icon exactly as declared, and the icon is served', { skip: Boolean(PARITY_URL) }, async () => {
+  test('the games listing carries the icon exactly as declared, contents as objects, and the icon is served', { skip: Boolean(PARITY_URL) }, async () => {
     const listing = (await call(base, '/api/v1/games')).json.games.find(game => game.id === gameId);
     assert.equal(listing.icon, 'assets/icoon.svg');
     assert.equal((await call(base, `/api/v1/games/${gameId}`)).json.icon, 'assets/icoon.svg');
+    // 0.13.2: what is in the box, every item an object, as the engine lists it.
+    assert.deepEqual(listing.contents, [{ kind: 'board' }, { kind: 'dice', count: 2 }]);
+    assert.deepEqual((await call(base, `/api/v1/games/${gameId}`)).json.contents, listing.contents);
     const icon = await call(base, `/games/${gameId}/assets/icoon.svg`);
     assert.equal(icon.status, 200);
     assert.equal(icon.headers.get('content-type'), 'image/svg+xml');

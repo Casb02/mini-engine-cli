@@ -226,6 +226,7 @@ export const gameCommands = [
       'De velden achievements en set_kinds in manifest.json worden vooraf gecontroleerd en in het overzicht getoond.',
       'Ze werken vanaf Mini Engine 0.5; bij een oudere server krijg je eerst een waarschuwing.',
       'Afbeeldingen in sets ({"type": "string", "format": "image"}) werken vanaf Mini Engine 0.8; ook daarvoor waarschuwt de CLI.',
+      'Ook contents (wat er in de doos zit) wordt vooraf gecontroleerd; een server ouder dan Mini Engine 0.13.2 negeert het.',
     ].join('\n'),
     options: { activate: { type: 'boolean' }, private: { type: 'boolean' }, 'dry-run': { type: 'boolean' } },
     optionHelp: [
