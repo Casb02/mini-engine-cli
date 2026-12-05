@@ -36,6 +36,7 @@ export default {
     const nl = o.language === 'nl';
     return {
       description: nl ? 'Iedereen stemt ja of nee op één vraag. Kies de vraag bij het maken van de kamer.' : 'Everyone votes yes or no on one question. Pick the question when you create the room.',
+      contents: [{ kind: 'cards', label: nl ? 'stemkaarten' : 'voting cards' }],
       default_settings: { prompt: nl ? 'Spelen we nog een ronde?' : 'Shall we play another round?', allow_change: true },
       settings_schema: {
         type: 'object',

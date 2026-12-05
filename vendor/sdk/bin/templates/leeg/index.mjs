@@ -31,6 +31,7 @@ export default {
   manifest(o) {
     return {
       description: o.language === 'nl' ? 'Een nieuw spel voor Mini Engine.' : 'A new game for Mini Engine.',
+      contents: ['phones'],
       default_settings: {},
       settings_schema: { type: 'object', properties: {}, additionalProperties: false },
     };

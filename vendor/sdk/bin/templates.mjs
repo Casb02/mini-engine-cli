@@ -204,6 +204,7 @@ function manifestFor(o, template, texts) {
     host_modes: o.hostModes,
     default_host_mode: o.hostModes[0],
     icon: 'assets/icon.svg',
+    ...(own.contents ? { contents: own.contents } : {}),
     supports_late_join: template.lateJoin,
     min_players: o.minPlayers,
     max_players: o.maxPlayers,
@@ -231,7 +232,7 @@ function readme(o, template) {
       : `*TV* is the default: the host page is the shared screen, and everyone plays on their phone.${both ? ' With *Iedereen doet mee* the creator plays along.' : ''}`;
   const rows = nl
     ? [
-        ['`manifest.json`', `Naam, spelers en instellingen${own.manifestExtra ?? ''}`],
+        ['`manifest.json`', `Naam, spelers, wat er in de doos zit (\`contents\`) en instellingen${own.manifestExtra ?? ''}`],
         ['`assets/logic.js`', 'De spelregels, zonder scherm of netwerk'],
         ['`assets/app.js`', own.app ?? 'Wat elke pagina toont, en de scheidsrechter op de hostpagina'],
         ['`assets/room.js`', 'De vaste onderdelen: verbinding, kamercode, klaar zijn en starten'],
@@ -243,7 +244,7 @@ function readme(o, template) {
         ['`tests/logic.test.mjs`', 'Tests voor de spelregels'],
       ]
     : [
-        ['`manifest.json`', `Name, players and settings${own.manifestExtra ?? ''}`],
+        ['`manifest.json`', `Name, players, what is in the box (\`contents\`) and settings${own.manifestExtra ?? ''}`],
         ['`assets/logic.js`', 'The rules, without screens or network'],
         ['`assets/app.js`', own.app ?? 'What each page shows, and the referee on the host page'],
         ['`assets/room.js`', 'The fixed parts: connection, room code, ready and start'],

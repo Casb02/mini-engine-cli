@@ -52,6 +52,7 @@ export default {
       description: nl
         ? 'Om de beurt gooien: zo vaak je durft, maar een 1 kost je de punten van die beurt. Wie het eerst het doel haalt, wint.'
         : 'Take turns rolling: as often as you dare, but a 1 costs you that turn’s points. First to reach the target wins.',
+      contents: [{ kind: 'dice', count: 1 }],
       default_settings: { target: 30 },
       settings_schema: {
         type: 'object',
