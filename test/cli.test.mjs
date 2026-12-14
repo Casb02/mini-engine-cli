@@ -863,8 +863,11 @@ describe('skill', () => {
     await mkdir(project);
     await runMe(['skill', 'install', 'design-mini-engine-game-ui', '--project'], { home, cwd: project });
     assert.deepEqual(await readdir(join(project, '.claude', 'skills')), ['design-mini-engine-game-ui']);
-    await runMe(['skill', 'install', '--path', 'elders'], { home });
+    assert.match(result.stdout, /Start een nieuwe Claude Code-sessie/);
+    const elders = await runMe(['skill', 'install', '--path', 'elders'], { home });
     assert.equal((await readdir(join(home, 'elders'))).length, (await vendoredSkills()).length);
+    assert.match(elders.stdout, /Je AI-agent leest ze vanaf een nieuwe sessie\./);
+    assert.doesNotMatch(elders.stdout, /Claude Code/);
     const both = await runMe(['skill', 'install', '--project', '--path', 'x'], { home });
     assert.equal(both.code, 2);
   });

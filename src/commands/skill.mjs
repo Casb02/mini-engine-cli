@@ -52,7 +52,8 @@ export const skillCommands = [
           table(['SKILL', 'RESULTAAT'], plan.map(item => [item.name, item.status])),
           '',
           `Map: ${tildePath(target, homeDir(ctx.env))}`,
-          'Start een nieuwe Claude Code-sessie om ze te gebruiken.',
+          // Met --path kiest de gebruiker of een andere agent de plek, zoals .agents/skills voor Codex.
+          ctx.flags.path ? 'Je AI-agent leest ze vanaf een nieuwe sessie.' : 'Start een nieuwe Claude Code-sessie om ze te gebruiken.',
         ].join('\n'),
       };
     },
