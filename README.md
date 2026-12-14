@@ -16,8 +16,12 @@ De commando's heten `me` en `miniengine` (hetzelfde programma). Werkt met Mini E
 Je hebt Node.js 22 of nieuwer nodig. De CLI heeft geen andere afhankelijkheden.
 
 ```sh
-npm install -g github:Casb02/mini-engine-cli
+npm install -g https://github.com/Casb02/mini-engine-cli/archive/refs/heads/main.tar.gz
 ```
+
+Dat is de nieuwste versie van `main` als archief. Het werkt zonder git, ook op Windows. Heb je git, dan doet `npm install -g github:Casb02/mini-engine-cli` hetzelfde. Blokkeert PowerShell op Windows scripts (het uitvoerbeleid), typ dan `npm.cmd` en `me.cmd`.
+
+Werk je met een AI-agent zoals Codex of Claude Code? Op [docs.miniengine.nl/start-met-ai.html](https://docs.miniengine.nl/start-met-ai.html) staat één opdracht om te plakken: de agent installeert de CLI, vraagt naar je idee en je stijl en zet het eerste spel klaar.
 
 Of vanuit een checkout van deze repository:
 

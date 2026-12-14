@@ -12,7 +12,8 @@ import { olderThan, usesGameRules } from './game.mjs';
 import { skillTarget } from './skill.mjs';
 
 const LATEST_URL = 'https://raw.githubusercontent.com/Casb02/mini-engine-cli/main/package.json';
-const UPDATE = 'npm install -g github:Casb02/mini-engine-cli';
+// Het archief van main: werkt zonder git, ook op Windows. (github:Casb02/mini-engine-cli heeft git nodig.)
+const UPDATE = 'npm install -g https://github.com/Casb02/mini-engine-cli/archive/refs/heads/main.tar.gz';
 
 function newer(a, b) {
   const parse = version => String(version).split(/[.+-]/).slice(0, 3).map(Number);
