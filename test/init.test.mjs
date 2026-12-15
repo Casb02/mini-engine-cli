@@ -194,7 +194,7 @@ describe('me doctor', () => {
     await unlink(join(home, 'kapot', 'player.html'));
     const result = await me(['doctor', 'kapot'], { env: { MINIENGINE_SERVER: `http://127.0.0.1:${port}`, MINIENGINE_VERSION_URL: versionUrl('9.9.9') } });
     assert.equal(result.code, 1);
-    assert.match(result.stdout, new RegExp(`✗ CLI ${CLI_VERSION.replace(/\./g, '\\.')}; versie 9\\.9\\.9 is uit\\.\\n {4}Bijwerken: npm install -g github:Casb02/mini-engine-cli`));
+    assert.match(result.stdout, new RegExp(`✗ CLI ${CLI_VERSION.replace(/\./g, '\\.')}; versie 9\\.9\\.9 is uit\\.\\n {4}Bijwerken: npm install -g https://github\\.com/Casb02/mini-engine-cli/archive/refs/heads/main\\.tar\\.gz`));
     assert.match(result.stdout, /✗ Server http:\/\/127\.0\.0\.1:\d+ \(uit MINIENGINE_SERVER\) is niet bereikbaar: Kan .* niet bereiken \(verbinding geweigerd\)\.\n {4}Controleer je internet en het adres/);
     assert.match(result.stdout, /✗ Geen dev key voor .*\n {4}Vraag een dev key aan wie de server beheert en log in met: me auth/);
     assert.match(result.stdout, /✗ AI-skills ontbreken in ~\/\.claude\/skills: build-mini-engine-game, design-mini-engine-game-ui, mini-engine-ui\n {4}Installeren: me skill install/);
